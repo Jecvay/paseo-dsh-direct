@@ -1,4 +1,4 @@
-# DeepSeek Harness for Paseo
+# DeepSeek Harness Direct for Paseo
 
 Runs DeepSeek Harness (`dsh`) as a native Paseo agent provider. Paseo clients (desktop, web, iOS, Android) drive a local `dsh` agent with streamed responses, visible reasoning, native plan approvals, subagents, tool approvals, tool images, user questions, and session lifecycle management, without going through a generic ACP adapter.
 

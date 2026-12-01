@@ -55,7 +55,7 @@ Through Paseo's native UI, the provider supports streamed text and reasoning, to
 
 ## Settings and environment variables
 
-Configure the plugin on the **Settings → DeepSeek Harness** screen in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Setting changes apply to new sessions or newly started bridges; running sessions keep their existing `dsh`.
+Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Setting changes apply to new sessions or newly started bridges; running sessions keep their existing `dsh`.
 
 | Variable | Effect |
 |---|---|

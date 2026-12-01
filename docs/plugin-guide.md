@@ -89,7 +89,7 @@ git ls-remote --tags origin refs/tags/vX.Y.Z
 
 ## 运行配置
 
-默认启动 `dsh --profile paseo`（`dsh` 的选择见下），使用 Daemon 可见的 DSH home（`$DSH_HOME`，未设置时为 `~/.dsh`）与凭证。`paseo` profile 不存在时，插件先执行一次 `dsh --profile paseo --from-default-profile web --dump-config` 创建它。模型路由、默认模型和权限预设写在该 profile 的 `cordis.patch.yml`。可在 Paseo 设置的 DeepSeek Harness 页（`dsh executable`、`dsh profile`，留空表示不设置）或启动 Daemon 的环境中设置；同名环境变量优先于设置页。设置页的改动对新会话生效，已运行的会话保留原来的 dsh。
+默认启动 `dsh --profile paseo`（`dsh` 的选择见下），使用 Daemon 可见的 DSH home（`$DSH_HOME`，未设置时为 `~/.dsh`）与凭证。`paseo` profile 不存在时，插件先执行一次 `dsh --profile paseo --from-default-profile web --dump-config` 创建它。模型路由、默认模型和权限预设写在该 profile 的 `cordis.patch.yml`。可在 Paseo 的 Settings → Plugins 中打开该插件的设置页（`dsh executable`、`dsh profile`，留空表示不设置）或启动 Daemon 的环境中设置；同名环境变量优先于设置页。设置页的改动对新会话生效，已运行的会话保留原来的 dsh。
 
 | 环境变量 | 用途 |
 |---|---|

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.27
+
+- Name the Paseo plugin listing **DeepSeek Harness Direct** (`DeepSeek Harness 直连版` for the `zh-CN` registry listing), refresh the English and Simplified Chinese descriptions, and add `OVERVIEW.zh-CN.md` for the Simplified Chinese listing. The provider label inside Paseo stays **DeepSeek Harness** (`dsh-pi`); the registry listing and the plugin's entry in current Paseo read **DeepSeek Harness Direct**.
+- Add three 16:9 WebP screenshots under `assets/media/` and declare them in `paseo-plugin.json` `media`: native plan review, subagents with turn and session metrics, and the subagent model picker. Add a compact showcase image to `README.md` and `README.zh.md` (not packed into the npm tarball).
+- Keep Paseo `>=0.11.0` compatibility unchanged. Paseo ignores the new `translations` field (the registry reads it for the `zh-CN` listing), and `media` is supported since 0.11.0. No runtime or configuration changes; update only if you want the new listing name and screenshots.
+
 ## 0.2.26
 
 - Ship the generated DSH bridge and plugin version modules directly in the npm tarball and Git repository, and remove the manifest `build` step and `postinstall` hook. Paseo now compiles the shipped TypeScript without running an install-time npm build, removing the unlocked dependency install that blocks official `paseo.sh/plugins` registry review and avoiding host `npm ci`/lockfile issues. (An npm-source install still uses the host npm to fetch the package itself.)

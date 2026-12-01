@@ -1,8 +1,19 @@
 {
   "id": "paseo-dsh-direct",
-  "name": "DeepSeek Harness",
-  "description": "Runs a local DeepSeek Harness (dsh) agent as a native Paseo provider.",
+  "name": "DeepSeek Harness Direct",
+  "description": "Direct stdio bridge for local DeepSeek Harness (dsh): native plan review, subagent tracks, tool images, turn metrics, and zero install-time build.",
+  "translations": {
+    "zh-CN": {
+      "name": "DeepSeek Harness 直连版",
+      "description": "在 Paseo 中直接驱动本地 DeepSeek Harness（dsh）智能体：流式回复与思考过程、计划审批、子代理、工具返回的图片和回合指标，安装时无需自行构建。"
+    }
+  },
   "icon": "dsh.png",
+  "media": [
+    "assets/media/plan-review.webp",
+    "assets/media/subagents-metrics.webp",
+    "assets/media/subagent-models.webp"
+  ],
   "requirements": {
     "paseo": ">=0.11.0"
   }
