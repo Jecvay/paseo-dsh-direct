@@ -6,7 +6,7 @@ Native [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh
 
 `Paseo >= 0.11.0` · `dsh 0.2.x` · `npm:paseo-dsh-direct` · [MIT License](LICENSE)
 
-![DeepSeek Harness Direct in Paseo: native plan review, direct controls, turn and session metrics, and subagent model picker](assets/readme/showcase.png)
+![DeepSeek Harness Direct in Paseo: native plan approval, model and permission controls, turn and session metrics, and the subagent model picker](assets/readme/showcase.png)
 
 ## Install
 
@@ -67,7 +67,7 @@ Start a new conversation and pick **DeepSeek Harness** (`dsh-pi`). Existing loca
 
 On first start, the plugin creates an isolated `paseo` profile from DSH's official `web` template at `~/.dsh/profiles/paseo` (or under `$DSH_HOME` when set), without modifying Paseo or DSH core. Configure model routes, default model, and permission presets in that profile's `cordis.patch.yml`.
 
-Adjust plugin settings in Paseo under **Settings → DeepSeek Harness** (changes apply to new sessions or newly started bridges):
+Adjust plugin settings in Paseo under **Settings → Plugins** (open the settings button on the plugin's row; changes apply to new sessions or newly started bridges):
 
 | Setting | What it controls |
 |---|---|

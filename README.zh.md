@@ -6,7 +6,7 @@
 
 `Paseo >= 0.11.0` · `dsh 0.2.x` · `npm:paseo-dsh-direct` · [MIT 许可](LICENSE)
 
-![DeepSeek Harness 直连版在 Paseo 中的原生界面：计划评审、直连控制栏、回合与会话统计、子代理模型选择器](assets/readme/showcase.png)
+![DeepSeek Harness 直连版在 Paseo 中的界面：计划审批卡、模型与权限控制栏、回合与会话指标、子代理模型选择器](assets/readme/showcase.png)
 
 ## 安装
 
@@ -67,7 +67,7 @@ paseo plugin update paseo-dsh-direct --yes     # 安装可用的版本
 
 首次启动时，插件基于 DSH 官方 `web` 模板自动创建独立的 `paseo` profile（位于 `~/.dsh/profiles/paseo`，设置了 `$DSH_HOME` 时在其下），不修改 Paseo 或 DSH 核心。模型路由、默认模型与权限预设写在对应 profile 的 `cordis.patch.yml` 中。
 
-在 Paseo 的 **Settings → DeepSeek Harness** 页面可调整运行配置（改动对新会话或新启动的桥接生效）：
+在 Paseo 的 **Settings → Plugins** 中打开插件行上的设置按钮即可调整运行配置（改动对新会话或新启动的桥接生效）：
 
 | 设置项 | 作用 |
 |---|---|

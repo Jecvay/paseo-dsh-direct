@@ -5,7 +5,7 @@
   "translations": {
     "zh-CN": {
       "name": "DeepSeek Harness 直连版",
-      "description": "通过原生 stdio 桥接直连本地 DeepSeek Harness (dsh)：流式思考、原生计划审批、子代理子轨、工具返图与回合指标，零安装期构建。"
+      "description": "在 Paseo 中直接驱动本地 DeepSeek Harness（dsh）智能体：流式回复与思考过程、计划审批、子代理、工具返回的图片和回合指标，安装时无需自行构建。"
     }
   },
   "icon": "dsh.png",

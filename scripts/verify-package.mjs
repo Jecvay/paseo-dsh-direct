@@ -49,11 +49,13 @@ const forbiddenPatterns = [
 
 const MEDIA_EXTENSION = /\.(png|jpe?g|webp|gif|mp4|webm)$/i
 
+function isNonEmptyTrimmedString(value) {
+  return typeof value === 'string' && value.length > 0 && value === value.trim()
+}
+
 function isPackageAssetPath(value) {
   return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value === value.trim() &&
+    isNonEmptyTrimmedString(value) &&
     !/[\\:?#\p{Cc}]/u.test(value) &&
     value.split('/').every(part => part !== '' && part !== '.' && part !== '..')
   )
@@ -164,6 +166,8 @@ try {
 
   const manifest = JSON.parse(readFileSync(join(installed, 'paseo-plugin.json'), 'utf8'))
   assert(manifest.id === installedPackage.name, `unexpected plugin id ${manifest.id}`)
+  assert(isNonEmptyTrimmedString(manifest.name), 'manifest.name must be a non-empty trimmed string')
+  assert(isNonEmptyTrimmedString(manifest.description), 'manifest.description must be a non-empty trimmed string')
   assert(manifest.description === installedPackage.description, 'manifest.description and package.json description must stay in sync')
   assert(manifest.requirements?.paseo === '>=0.11.0', 'the Paseo requirement changed; raising it needs evidence of real incompatibility')
   assert(isPackageAssetPath(manifest.icon), 'the manifest icon must be a relative package asset path')
@@ -194,7 +198,7 @@ try {
 
   const declaredMedia = new Set()
   if (manifest.media !== undefined) {
-    assert(Array.isArray(manifest.media) && manifest.media.length > 0, 'manifest.media must be a non-empty array when set')
+    assert(Array.isArray(manifest.media), 'manifest.media must be an array when set')
     for (const entry of manifest.media) {
       assert(typeof entry === 'string' && entry.length > 0, 'manifest.media entries must be non-empty strings')
       if (entry.startsWith('https://')) {

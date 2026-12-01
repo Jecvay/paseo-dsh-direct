@@ -2,9 +2,9 @@
 
 ## 0.2.27
 
-- Name the Paseo plugin store listing **DeepSeek Harness Direct** (`DeepSeek Harness 直连版` in `zh-CN`), update the English and Simplified Chinese descriptions, and add `OVERVIEW.zh-CN.md` for Simplified Chinese store pages. The provider and settings label inside Paseo remain **DeepSeek Harness** (`dsh-pi`).
-- Add three 16:9 WebP store screenshots under `assets/media/` (declared in `paseo-plugin.json` `media`) highlighting native plan review, subagents with turn and session metrics, and the subagent model picker, plus a compact showcase graphic in `README.md` and `README.zh.md`.
-- Keep Paseo `>=0.11.0` compatibility unchanged (older Paseo 0.11+ hosts ignore the `media` and `translations` manifest fields cleanly). No runtime or configuration changes; update and reload if desired.
+- Name the Paseo plugin listing **DeepSeek Harness Direct** (`DeepSeek Harness 直连版` for the `zh-CN` registry listing), refresh the English and Simplified Chinese descriptions, and add `OVERVIEW.zh-CN.md` for the Simplified Chinese listing. The provider label inside Paseo stays **DeepSeek Harness** (`dsh-pi`); the registry listing and the plugin's entry in current Paseo read **DeepSeek Harness Direct**.
+- Add three 16:9 WebP screenshots under `assets/media/` and declare them in `paseo-plugin.json` `media`: native plan review, subagents with turn and session metrics, and the subagent model picker. Add a compact showcase image to `README.md` and `README.zh.md` (not packed into the npm tarball).
+- Keep Paseo `>=0.11.0` compatibility unchanged. Paseo ignores the new `translations` field (the registry reads it for the `zh-CN` listing), and `media` is supported since 0.11.0. No runtime or configuration changes; update only if you want the new listing name and screenshots.
 
 ## 0.2.26
 
