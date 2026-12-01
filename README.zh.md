@@ -6,6 +6,8 @@
 
 `Paseo >= 0.11.0` · `dsh 0.2.x` · `npm:paseo-dsh-direct` · [MIT 许可](LICENSE)
 
+![DeepSeek Harness 直连版在 Paseo 中的原生界面：计划评审、直连控制栏、回合与会话统计、子代理模型选择器](assets/readme/showcase.png)
+
 ## 安装
 
 请先在运行 Paseo daemon 的机器上安装 `dsh`（`0.2.x`），支持 macOS、Linux 和 Windows。Windows 上若 `PATH` 中没有 `dsh`，插件会自动探测已安装的 DSH Desktop 内置 `dsh`。

@@ -6,6 +6,8 @@ Native [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh
 
 `Paseo >= 0.11.0` · `dsh 0.2.x` · `npm:paseo-dsh-direct` · [MIT License](LICENSE)
 
+![DeepSeek Harness Direct in Paseo: native plan review, direct controls, turn and session metrics, and subagent model picker](assets/readme/showcase.png)
+
 ## Install
 
 Install `dsh` (`0.2.x`) on the machine running the Paseo daemon (macOS, Linux, or Windows). On Windows, a DSH Desktop installation is detected automatically when `dsh` is not on `PATH`.

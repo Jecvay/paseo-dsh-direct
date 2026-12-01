@@ -1,7 +1,7 @@
 {
   "name": "paseo-dsh-direct",
-  "version": "0.2.26",
-  "description": "Runs a local DeepSeek Harness (dsh) agent as a native Paseo provider.",
+  "version": "0.2.27",
+  "description": "Direct stdio bridge for local DeepSeek Harness (dsh): native plan review, subagent tracks, tool images, turn metrics, and zero install-time build.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Jecvay/paseo-dsh-direct.git"
@@ -24,7 +24,9 @@
     "paseo-plugin.json",
     "dsh.svg",
     "dsh.png",
+    "assets/media",
     "OVERVIEW.md",
+    "OVERVIEW.zh-CN.md",
     "!server/**/*.test.ts",
     "!client/**/*.test.ts"
   ],

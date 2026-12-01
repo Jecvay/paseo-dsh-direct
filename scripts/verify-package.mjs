@@ -33,6 +33,7 @@ const requiredFiles = [
   'index.client.tsx',
   'index.server.ts',
   'OVERVIEW.md',
+  'OVERVIEW.zh-CN.md',
   'paseo-plugin.json',
   'dsh.svg',
   'server/dsh/bridge.ts',
@@ -43,7 +44,30 @@ const forbiddenPatterns = [
   /(^|\/)node_modules\//,
   /\.test\.(?:ts|tsx)$/,
   /^scripts\//,
+  /^assets\/readme\//,
 ]
+
+const MEDIA_EXTENSION = /\.(png|jpe?g|webp|gif|mp4|webm)$/i
+
+function isPackageAssetPath(value) {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value === value.trim() &&
+    !/[\\:?#\p{Cc}]/u.test(value) &&
+    value.split('/').every(part => part !== '' && part !== '.' && part !== '..')
+  )
+}
+
+function isHttpsMediaUrl(value) {
+  if (typeof value !== 'string' || !/^https:\/\/\S+$/.test(value)) return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && MEDIA_EXTENSION.test(url.pathname)
+  } catch {
+    return false
+  }
+}
 
 const JS_TO_TS_EXTENSIONS = [
   [/\.js$/, ['.ts', '.tsx']],
@@ -140,10 +164,55 @@ try {
 
   const manifest = JSON.parse(readFileSync(join(installed, 'paseo-plugin.json'), 'utf8'))
   assert(manifest.id === installedPackage.name, `unexpected plugin id ${manifest.id}`)
+  assert(manifest.description === installedPackage.description, 'manifest.description and package.json description must stay in sync')
   assert(manifest.requirements?.paseo === '>=0.11.0', 'the Paseo requirement changed; raising it needs evidence of real incompatibility')
-  assert(typeof manifest.icon === 'string' && manifest.icon.length > 0, 'the manifest does not declare an icon')
+  assert(isPackageAssetPath(manifest.icon), 'the manifest icon must be a relative package asset path')
   assert(/\.png$/i.test(manifest.icon), 'the manifest icon must be a PNG path')
-  assert(existsSync(join(installed, manifest.icon)), 'the declared icon is missing')
+  const iconPath = join(installed, manifest.icon)
+  assert(files.has(manifest.icon) && existsSync(iconPath) && statSync(iconPath).isFile(), 'the declared icon is missing from the tarball')
+
+  if (manifest.translations !== undefined) {
+    assert(
+      manifest.translations !== null && typeof manifest.translations === 'object' && !Array.isArray(manifest.translations),
+      'manifest.translations must be an object keyed by canonical language tags',
+    )
+    for (const [tag, fields] of Object.entries(manifest.translations)) {
+      let canonical
+      try {
+        canonical = Intl.getCanonicalLocales(tag)[0]
+      } catch {
+        canonical = undefined
+      }
+      assert(tag !== 'en' && canonical === tag, `manifest.translations key must be a canonical non-en language tag: ${tag}`)
+      assert(fields !== null && typeof fields === 'object' && !Array.isArray(fields), `manifest.translations.${tag} must be an object`)
+      for (const [field, value] of Object.entries(fields)) {
+        assert(field === 'name' || field === 'description', `unknown field manifest.translations.${tag}.${field}`)
+        assert(typeof value === 'string' && value.trim().length > 0, `manifest.translations.${tag}.${field} must be a non-empty string`)
+      }
+    }
+  }
+
+  const declaredMedia = new Set()
+  if (manifest.media !== undefined) {
+    assert(Array.isArray(manifest.media) && manifest.media.length > 0, 'manifest.media must be a non-empty array when set')
+    for (const entry of manifest.media) {
+      assert(typeof entry === 'string' && entry.length > 0, 'manifest.media entries must be non-empty strings')
+      if (entry.startsWith('https://')) {
+        assert(isHttpsMediaUrl(entry), `invalid HTTPS media URL: ${entry}`)
+      } else {
+        assert(isPackageAssetPath(entry), `manifest.media entry must be a relative package asset path: ${entry}`)
+        assert(MEDIA_EXTENSION.test(entry), `unsupported media extension: ${entry}`)
+        const assetPath = join(installed, entry)
+        assert(files.has(entry) && existsSync(assetPath) && statSync(assetPath).isFile(), `declared media asset is missing from the tarball: ${entry}`)
+        declaredMedia.add(entry)
+      }
+    }
+  }
+  for (const path of files) {
+    if (path.startsWith('assets/media/')) {
+      assert(declaredMedia.has(path), `unreferenced file packed under assets/media/: ${path}`)
+    }
+  }
   assert(!('build' in manifest), 'the installed manifest must not run an install-time build')
 
   for (const path of generatedFiles) {
