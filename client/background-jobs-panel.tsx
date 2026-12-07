@@ -101,13 +101,6 @@ function AgentBackgroundJobPanel({
   const hasJobs = Boolean(readyRoster && readyRoster.supported && jobs.length > 0);
   const storeJobId = fenceStoreJobForRuntime(storeSelection, runtimeId);
 
-  // Drop a stored selection from an older runtime after the live roster identifies its own.
-  useEffect(() => {
-    if (storeSelection && runtimeId && storeSelection.runtimeId !== runtimeId) {
-      selectedJobs.clear(agentId);
-    }
-  }, [agentId, runtimeId, selectedJobs, storeSelection?.runtimeId]);
-
   const {
     jobId: preferredJobId,
     applyParam,
@@ -161,6 +154,9 @@ function AgentBackgroundJobPanel({
   useEffect(() => {
     if (staleRuntime) return;
     if (applyParam && paramJobId) {
+      // A newer popover can deliver its selection before this panel's roster catches up; wait for
+      // the matching runtime instead of writing the new job under the old generation.
+      if (storeSelection?.runtimeId && storeSelection.runtimeId !== runtimeId) return;
       selectedJobs.select(agentId, paramJobId, runtimeId);
       persistTabState(paramJobId, revision);
       return;
@@ -185,6 +181,7 @@ function AgentBackgroundJobPanel({
     selectedJobs,
     staleRuntime,
     storeJobId,
+    storeSelection?.runtimeId,
     tabState.appliedRevision,
     tabState.jobId,
     tabState.runtimeId,
