@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.29
+
+- Show a live `Jobs` pill above the composer on Paseo 0.16 and later whenever a DSH session or its local subagents run background work. Open it to see each job's command, status, elapsed time, source, and the latest 32 KiB of output; reading that preview does not consume the model's `job_output` cursor. Stop one running job without waiting for the model turn to finish. Paseo 0.11 to 0.15 skip the pill and keep the existing conversation, settings, timeline, and idle-cleanup behavior.
+- Fix idle runtime cleanup on DSH 0.2.2: inspect jobs owned by every live agent plus jobs whose agent is already being torn down, and read the host-wide schedule catalog instead of assuming a page is an array. An idle session can now be released when nothing is running, while a session with live background work stays protected.
+- Update the plugin to 0.2.29 and reload it; no configuration change is needed.
+
 ## 0.2.28
 
 - Tell users how to recover when the DSH bridge misses its readiness deadline: when the plugin's own deadline fires before Paseo's 30-second connection limit, the error names the `Startup timeout` setting under the plugin's Connection settings and points to its `1`–`600` second range. At the `600` second maximum it says the bridge may be failing for another reason instead of suggesting a larger value.
