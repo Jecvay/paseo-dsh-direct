@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
-  <title id="title">Slow DSH cold starts: make the startup timeout recoverable</title>
-  <desc id="desc">Issue 108: on Windows 11 a dsh cold start can take 22 to 45 seconds, but the plugin waits 15 seconds and reports a generic timeout. The 0.2.28 candidate names the Startup timeout setting in the error, suggests 120 to 300 seconds in the settings hint, reports the effective value in the provider diagnostic, and documents that Paseo deletes plugin settings when an installation is removed. Unit tests and repository gates pass; the Windows cold start was not reproduced, and the candidate is not merged or published.</desc>
+  <title id="title">Slow DSH cold starts: make the timeout failure recoverable</title>
+  <desc id="desc">Issue 108: one Windows 11 report measured 22 to 45 seconds for a dsh cold start, but the plugin waits 15 seconds and reports a generic timeout. The 0.2.28 candidate names the Startup timeout setting in the error, suggests 120 to 300 seconds in the settings hint, reports the effective value in the provider diagnostic, and documents that Paseo deletes plugin settings when an installation is removed. Unit tests and repository gates pass; the Windows cold start was not reproduced, and the candidate is not merged or published.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
@@ -23,33 +23,34 @@
   </defs>
 
   <rect width="1600" height="1000" fill="#f8fafc"/>
-  <text class="title" x="80" y="72">Slow DSH cold starts: make the startup timeout recoverable</text>
-  <text class="subtitle" x="80" y="108">Issue #108: Windows 11 needs 22-45s to reach bridge.ready; the default wait is 15s.</text>
+  <text class="title" x="80" y="72">Slow DSH cold starts: make the timeout failure recoverable</text>
+  <text class="subtitle" x="80" y="108">Issue #108: one Windows 11 machine took 22-45s to start DSH; the default wait is 15s.</text>
 
   <!-- BEFORE -->
   <text class="lane" x="80" y="160">HOW IT FAILS TODAY</text>
 
   <rect x="80" y="180" width="420" height="190" rx="12" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
   <text class="box-title" x="108" y="220">Windows cold start</text>
-  <text class="box-text" x="108" y="258">22-45s to bridge.ready.</text>
-  <text class="box-text" x="108" y="292">Disk metadata dominates.</text>
-  <text class="box-text" x="108" y="326">Not a 0.2.27 regression.</text>
+  <text class="box-text" x="108" y="258">22-45s before DSH is ready.</text>
+  <text class="box-text" x="108" y="292">Reporter attributes it to</text>
+  <text class="box-text" x="108" y="326">disk activity. Not a 0.2.27</text>
+  <text class="box-text" x="108" y="360">regression.</text>
 
   <line x1="500" y1="275" x2="580" y2="275" stroke="#b91c1c" stroke-width="3" marker-end="url(#arrowRed)"/>
 
   <rect x="590" y="180" width="420" height="190" rx="12" fill="#fef2f2" stroke="#b91c1c" stroke-width="2"/>
   <text class="box-title" x="618" y="220">15s default expires</text>
-  <text class="box-text" x="618" y="258">Bridge reports a timeout.</text>
-  <text class="box-text" x="618" y="292">Provider connection fails.</text>
+  <text class="box-text" x="618" y="258">The plugin reports a timeout.</text>
+  <text class="box-text" x="618" y="292">The connection fails.</text>
   <text class="bad" x="618" y="328">The error names no remedy.</text>
 
   <line x1="1010" y1="275" x2="1090" y2="275" stroke="#b91c1c" stroke-width="3" marker-end="url(#arrowRed)"/>
 
   <rect x="1100" y="180" width="420" height="190" rx="12" fill="#fef2f2" stroke="#b91c1c" stroke-width="2"/>
   <text class="box-title" x="1128" y="220">Workaround is fragile</text>
-  <text class="box-text" x="1128" y="258">A local watchdog writes 300s.</text>
-  <text class="box-text" x="1128" y="292">Removing the plugin for a</text>
-  <text class="box-text" x="1128" y="326">market install deletes it.</text>
+  <text class="box-text" x="1128" y="258">A local script keeps 300s set.</text>
+  <text class="box-text" x="1128" y="292">Switching to the marketplace</text>
+  <text class="box-text" x="1128" y="326">deletes the setting.</text>
 
   <!-- AFTER -->
   <text class="lane" x="80" y="440">WHAT 0.2.28 CHANGES (CANDIDATE)</text>
@@ -60,46 +61,41 @@
   <text class="box-text" x="108" y="562">Names Startup timeout</text>
   <text class="box-text" x="108" y="596">and its 1-600s range.</text>
 
-  <line x1="410" y1="555" x2="440" y2="555" stroke="#334155" stroke-width="3" marker-end="url(#arrow)"/>
-
   <rect x="450" y="460" width="330" height="190" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="3"/>
   <text class="status" x="478" y="490" fill="#1d4ed8">CHANGED</text>
   <text class="box-title" x="478" y="524">Settings hint</text>
   <text class="box-text" x="478" y="562">Suggests 120-300s</text>
   <text class="box-text" x="478" y="596">for slow cold starts.</text>
 
-  <line x1="780" y1="555" x2="810" y2="555" stroke="#334155" stroke-width="3" marker-end="url(#arrow)"/>
-
   <rect x="820" y="460" width="330" height="190" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="3"/>
   <text class="status" x="848" y="490" fill="#1d4ed8">CHANGED</text>
-  <text class="box-title" x="848" y="524">Effective value</text>
+  <text class="box-title" x="848" y="524">Timeout in effect</text>
   <text class="box-text" x="848" y="562">Diagnostic reports 15s</text>
   <text class="box-text" x="848" y="596">(default) or 300s</text>
   <text class="box-text" x="848" y="630">(plugin setting).</text>
 
-  <line x1="1150" y1="555" x2="1180" y2="555" stroke="#334155" stroke-width="3" marker-end="url(#arrow)"/>
-
   <rect x="1190" y="460" width="330" height="190" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="3"/>
   <text class="status" x="1218" y="490" fill="#1d4ed8">CHANGED</text>
   <text class="box-title" x="1218" y="524">Reinstall guidance</text>
-  <text class="box-text" x="1218" y="562">Docs: settings are per</text>
-  <text class="box-text" x="1218" y="596">install; removal deletes.</text>
+  <text class="box-text" x="1218" y="562">Docs: settings belong to</text>
+  <text class="box-text" x="1218" y="596">the installation; removing</text>
+  <text class="box-text" x="1218" y="630">it deletes them.</text>
 
   <!-- RESULT ROW -->
   <rect x="80" y="720" width="700" height="220" rx="12" fill="#f0fdf4" stroke="#15803d" stroke-width="2"/>
-  <text class="status" x="108" y="754" fill="#166534">VERIFIED IN THIS CANDIDATE</text>
-  <text class="box-title" x="108" y="790">Error, hint and diagnostic</text>
+  <text class="status" x="108" y="754" fill="#166534">VERIFIED BY AUTOMATED CHECKS</text>
+  <text class="box-title" x="108" y="790">Error text and diagnostic</text>
   <text class="box-text" x="108" y="828">Unit tests cover the timeout text, default and</text>
-  <text class="box-text" x="108" y="862">saved values, and the unavailable first line.</text>
-  <text class="small" x="108" y="900">Build, 4 typechecks, 358 tests (3 skipped),</text>
-  <text class="small" x="108" y="930">generated, notes, docs and package gates pass.</text>
+  <text class="box-text" x="108" y="862">saved values, and the diagnostic when unavailable.</text>
+  <text class="small" x="108" y="900">Build, type checks, 358 tests (3 skipped) and</text>
+  <text class="small" x="108" y="930">repository checks pass.</text>
 
   <rect x="820" y="720" width="700" height="220" rx="12" fill="#fffbeb" stroke="#b45309" stroke-width="2"/>
   <text class="status" x="848" y="754" fill="#92400e">NOT YET VERIFIED</text>
   <text class="box-title" x="848" y="790">Windows cold start</text>
-  <text class="box-text" x="848" y="828">22-45s was not reproduced on this host.</text>
-  <text class="box-text" x="848" y="862">120-300s is not a promise for every slow machine.</text>
+  <text class="box-text" x="848" y="828">22-45s was not reproduced on Linux.</text>
+  <text class="box-text" x="848" y="862">120-300s is guidance, not a guarantee.</text>
   <text class="warn" x="848" y="900">Not merged or published; users stay on 0.2.27.</text>
 
-  <text class="small" x="80" y="978">Blue: changed. Green: verified here. Amber: not yet verified. The default stays 15s; users must opt in.</text>
+  <text class="small" x="80" y="978">The 15s default is unchanged; a larger timeout is optional and must be set in the plugin settings.</text>
 </svg>
