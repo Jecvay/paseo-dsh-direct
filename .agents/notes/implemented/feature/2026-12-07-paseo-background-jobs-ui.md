@@ -20,7 +20,7 @@ DeepSeek Harness（`dsh`）允许模型通过 `bash` 工具的 `run_in_backgroun
 ## 考虑过的其他做法
 
 1. **把 `paseo-plugin.json` 最低要求提升到 `>=0.16.0`**：可以直接顶层调用 `defineSubscription`，但会让 Paseo 0.11 至 0.15 用户无法安装本插件及获取 DSH 0.2.2 空闲回收修复，并破坏仓库内 Paseo 0.14 生命周期集成测试，违背 [最低版本规则](../process/2026-10-11-raise-version-floors-only-on-real-incompatibility.md)。
-2. **改用 Paseo 0.20 的声明式 `addComposerPillItem` 或独立 `addAgentPanel`**：`addComposerPillItem` 仅 0.20 起提供，会丢弃 0.16 至 0.19 用户；独立面板需要额外维护分屏定位与关闭生命周期，在弹层内提供可折叠的 32 KiB 输出预览已足够完成查看与停止任务。（其中「不注册独立 `addAgentPanel`」这点已被 [后台任务右侧常驻日志面板](2026-12-08-paseo-background-jobs-panel.md) 取代——现已在 Paseo 0.16 及以上注册 `dsh-job` 常驻面板，0.19 及以上按 `beside` 布局打开，0.16 至 0.18 回退到右侧 Explorer 栏；弹层内折叠输出预览继续保留。）
+2. **改用 Paseo 0.20 的声明式 `addComposerPillItem` 或独立 `addAgentPanel`**：`addComposerPillItem` 仅 0.20 起提供，会丢弃 0.16 至 0.19 用户；独立面板需要额外维护分屏定位与关闭生命周期，在弹层内提供可折叠的 32 KiB 输出预览已足够完成查看与停止任务。（其中「不注册独立 `addAgentPanel`」的结论已被 [后台任务右侧常驻日志面板](2026-12-08-paseo-background-jobs-panel.md) 取代。）
 3. **在弹层中一并管理 `ctx.schedule` 定时任务**：默认 profile 的 JSON 存储在多桥接进程间共用 `$DSH_HOME/storages/schedule.json` 且无跨进程写锁，单个会话桥接无法安全归属或并发改写全局定时任务，因此弹层仅管理 `ctx.jobs`，定时任务只保留在空闲回收的保守检查中。
 4. **把后台任务读取与停止排入 Provider 的 `session.lane`**：前台回合运行期间 `session.lane` 处于占用状态，排队会导致用户无法在回合进行中实时停止卡住的命令。
 

@@ -29,10 +29,10 @@ interface WorkspaceLayoutHandle {
   open(
     target: {
       panelId: string;
-      params?: Readonly<Record<string, string | number | undefined>>;
+      params?: Readonly<Record<string, string | number>>;
     },
     options?: {
-      placement?: { type: "beside" } | { type: "explorer" } | { type: "focused" };
+      placement?: { type: "beside" };
     },
   ): unknown;
 }
@@ -75,7 +75,10 @@ export function registerBackgroundJobsPills(
   }
 
   const extClient = client as ExtendedPluginClientContext;
+  const openPanel =
+    typeof client.openPanel === "function" ? client.openPanel.bind(client) : undefined;
   const selectedJobs = createSelectedJobStore();
+  const liveRuntimeByAgent = new Map<string, string>();
   let disposed = false;
 
   const getWorkspaceLayoutOpen = (
@@ -90,26 +93,27 @@ export function registerBackgroundJobsPills(
     }
   };
 
-  const openExplorerFallback = (workspaceId: string, agentId: string): void => {
-    if (disposed || typeof client.openPanel !== "function") return;
+  const openExplorerFallback = (workspaceId: string, agentId: string): boolean => {
+    if (disposed || !openPanel) return false;
     try {
-      client.openPanel(JOBS_PANEL_ID, {
+      openPanel(JOBS_PANEL_ID, {
         workspaceId,
         agentId,
         location: "explorer",
       });
+      return true;
     } catch {
       // Host rejected panel open (e.g., workspace closed while clicking).
+      return false;
     }
   };
 
   const hasPanelOpenApi =
-    typeof extClient.workspaceLayout === "function" ||
-    typeof client.openPanel === "function";
+    typeof extClient.workspaceLayout === "function" || openPanel !== undefined;
 
   let removePanel: AgentPanelCleanup | undefined;
   let canOpenJobPanel: ((workspaceId: string) => boolean) | undefined;
-  let onOpenJobPanel: ((target: OpenJobPanelTarget) => void) | undefined;
+  let onOpenJobPanel: ((target: OpenJobPanelTarget) => Promise<boolean>) | undefined;
 
   if (typeof extClient.addAgentPanel === "function" && hasPanelOpenApi) {
     const PanelComponent = createBackgroundJobPanel(selectedJobs);
@@ -127,46 +131,62 @@ export function registerBackgroundJobsPills(
       const normalizedWorkspaceId = workspaceId.trim();
       if (!normalizedWorkspaceId) return false;
       return (
-        typeof client.openPanel === "function" ||
+        openPanel !== undefined ||
         getWorkspaceLayoutOpen(normalizedWorkspaceId) !== undefined
       );
     };
 
-    onOpenJobPanel = ({ workspaceId, agentId, jobId }) => {
-      if (disposed) return;
+    onOpenJobPanel = async ({ workspaceId, agentId, jobId, runtimeId }) => {
+      if (disposed) return false;
       const normalizedWorkspaceId = workspaceId.trim();
       const normalizedAgentId = agentId.trim();
       const normalizedJobId = jobId.trim();
-      if (!normalizedWorkspaceId || !normalizedAgentId || !normalizedJobId) return;
+      if (!normalizedWorkspaceId || !normalizedAgentId || !normalizedJobId) return false;
+
+      const liveRuntimeId = liveRuntimeByAgent.get(normalizedAgentId);
+      if (liveRuntimeId && runtimeId && liveRuntimeId !== runtimeId) return false;
 
       const layoutOpen = getWorkspaceLayoutOpen(normalizedWorkspaceId);
-      if (!layoutOpen && typeof client.openPanel !== "function") return;
+      if (!layoutOpen && !openPanel) return false;
 
+      // Select before opening so Paseo 0.19's `{ agentId }` retry mounts with the right job, then
+      // roll back if every path fails.
+      const previousJobId = selectedJobs.get(normalizedAgentId);
+      const rollbackSelection = (): void => {
+        if (previousJobId) selectedJobs.select(normalizedAgentId, previousJobId);
+        else selectedJobs.clear(normalizedAgentId);
+      };
       selectedJobs.select(normalizedAgentId, normalizedJobId);
 
       // Step through 0.20+ (`{ agentId, jobId }` beside) -> 0.19.x (`{ agentId }` beside,
       // using `selectedJobs` for `jobId`) -> 0.16–0.18 Explorer fallback. Sync throws happen
       // before `await` suspends; async rejections continue after checking `disposed`.
-      void (async () => {
-        if (layoutOpen) {
-          for (const params of [
-            { agentId: normalizedAgentId, jobId: normalizedJobId },
-            { agentId: normalizedAgentId },
-          ]) {
-            if (disposed) return;
-            try {
-              await layoutOpen(
-                { panelId: JOBS_PANEL_ID, params },
-                { placement: { type: "beside" } },
-              );
-              return;
-            } catch {
-              // Retry `{ agentId }` on Paseo 0.19.x strict validation, then fall back to Explorer.
-            }
+      if (layoutOpen) {
+        const attempts: ReadonlyArray<Readonly<Record<string, string>>> = [
+          { agentId: normalizedAgentId, jobId: normalizedJobId },
+          { agentId: normalizedAgentId },
+        ];
+        for (const params of attempts) {
+          if (disposed) {
+            rollbackSelection();
+            return false;
+          }
+          try {
+            await layoutOpen(
+              { panelId: JOBS_PANEL_ID, params },
+              { placement: { type: "beside" } },
+            );
+            return true;
+          } catch {
+            // Retry `{ agentId }` on Paseo 0.19.x strict validation, then fall back to Explorer.
           }
         }
-        openExplorerFallback(normalizedWorkspaceId, normalizedAgentId);
-      })();
+      }
+      if (!openExplorerFallback(normalizedWorkspaceId, normalizedAgentId)) {
+        rollbackSelection();
+        return false;
+      }
+      return true;
     };
   }
 
@@ -174,8 +194,8 @@ export function registerBackgroundJobsPills(
   const PopoverContent = createBackgroundJobsPopover({
     onOpen: (agentId) => controller.onPopoverOpen(agentId),
     onClose: (agentId) => controller.onPopoverClose(agentId),
-    ...(canOpenJobPanel ? { canOpenJobPanel } : {}),
-    ...(onOpenJobPanel ? { onOpenJobPanel } : {}),
+    canOpenJobPanel,
+    onOpenJobPanel,
   });
 
   controller = createBackgroundJobsPillController({
@@ -217,7 +237,8 @@ export function registerBackgroundJobsPills(
     },
   });
 
-  const cleanupLocal = async (): Promise<void> => {
+  let teardown: Promise<void> | undefined;
+  const release = async (): Promise<void> => {
     disposed = true;
     controller.dispose();
     selectedJobs.clearAll();
@@ -236,6 +257,14 @@ export function registerBackgroundJobsPills(
       watchAgentJobsSummaries,
       {},
       (event) => {
+        const incomingAgents = new Set<string>();
+        for (const summary of event.summaries) {
+          incomingAgents.add(summary.agentId);
+          liveRuntimeByAgent.set(summary.agentId, summary.runtimeId);
+        }
+        for (const agentId of [...liveRuntimeByAgent.keys()]) {
+          if (!incomingAgents.has(agentId)) liveRuntimeByAgent.delete(agentId);
+        }
         controller.applySummaries(event.summaries);
       },
       {
@@ -245,22 +274,23 @@ export function registerBackgroundJobsPills(
       },
     );
   } catch (error) {
-    void cleanupLocal();
+    teardown = release();
+    void teardown.catch(() => undefined);
     throw error;
   }
   void subscription.ready?.catch(() => undefined);
 
-  return async () => {
-    if (disposed) return;
-    await cleanupLocal();
-    try {
-      if (typeof subscription.release === "function") {
-        await subscription.release();
-      } else {
-        subscription();
+  return () =>
+    (teardown ??= (async () => {
+      await release();
+      try {
+        if (typeof subscription.release === "function") {
+          await subscription.release();
+        } else {
+          subscription();
+        }
+      } catch {
+        // Ignore host teardown errors on dispose.
       }
-    } catch {
-      // Ignore host teardown errors on dispose.
-    }
-  };
+    })());
 }

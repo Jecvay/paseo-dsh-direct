@@ -8,6 +8,7 @@ import { Pressable, Text, View } from "react-native";
 import { isBackgroundJobActive } from "../shared/background-jobs.js";
 import {
   formatJobsHeaderSummary,
+  jobTabStatesEqual,
   pickSelectedJob,
   readJobTabState,
   resolvePanelJobSelection,
@@ -36,10 +37,15 @@ type JobPanelProps = Omit<PluginAgentPanelProps, "params" | "tab"> & {
 };
 
 function buildTabStatePayload(
-  jobId: string,
+  jobId: string | undefined,
   appliedRevision: number | undefined,
-): { jobId: string; appliedRevision?: number } {
-  return appliedRevision !== undefined ? { jobId, appliedRevision } : { jobId };
+  runtimeId: string,
+): { jobId?: string; appliedRevision?: number; runtimeId: string } {
+  return {
+    ...(jobId !== undefined ? { jobId } : {}),
+    ...(appliedRevision !== undefined ? { appliedRevision } : {}),
+    runtimeId,
+  };
 }
 
 function AgentBackgroundJobPanel({
@@ -62,19 +68,20 @@ function AgentBackgroundJobPanel({
   const tabRef = useRef(tab);
   tabRef.current = tab;
   const hasTabSetState = typeof tab?.setState === "function";
-  const rawTabState = tab?.state;
+  const rawTabState = readJobTabState(tab?.state);
 
-  // Hold optimistic/local tab state keyed to the host `tab.state` snapshot it was
-  // written against so async or no-op `tab.setState` implementations never roll back
-  // chip clicks or loop re-writes, while also serving hosts without `tab.setState`.
+  // Hold optimistic/local tab state keyed to the host `tab.state` values it was written
+  // against so async or no-op `tab.setState` implementations never roll back chip clicks
+  // or loop re-writes, while also serving hosts without `tab.setState`.
   const [pendingTabState, setPendingTabState] = useState<{
-    readonly baseRaw: unknown;
+    readonly baseRaw: PersistedJobTabState;
     readonly state: PersistedJobTabState;
   } | null>(null);
   const tabState =
-    pendingTabState && (!hasTabSetState || pendingTabState.baseRaw === rawTabState)
+    pendingTabState &&
+    (!hasTabSetState || jobTabStatesEqual(pendingTabState.baseRaw, rawTabState))
       ? pendingTabState.state
-      : readJobTabState(rawTabState);
+      : rawTabState;
 
   const [storeJobId, setStoreJobId] = useState<string | undefined>(() =>
     selectedJobs.get(agentId),
@@ -87,31 +94,70 @@ function AgentBackgroundJobPanel({
     });
   }, [agentId, selectedJobs]);
 
-  const { jobId: preferredJobId, applyParam, rebaseRevision } = resolvePanelJobSelection({
+  const { subscription, roster, rosterClosed, readyRoster, jobs, runtimeId, now } =
+    useAgentJobsRoster(agentId);
+  const hasJobs = Boolean(readyRoster && readyRoster.supported && jobs.length > 0);
+
+  const {
+    jobId: preferredJobId,
+    applyParam,
+    rebaseRevision,
+    staleRuntime,
+  } = resolvePanelJobSelection({
     paramJobId,
     revision,
     storeJobId,
     tabState,
+    runtimeId,
   });
 
-  const persistTabState = (jobId: string, appliedRevision: number | undefined): void => {
-    if (tabState.jobId === jobId && tabState.appliedRevision === appliedRevision) {
-      return;
-    }
-    const payload = buildTabStatePayload(jobId, appliedRevision);
-    setPendingTabState({ baseRaw: tabRef.current?.state, state: payload });
+  const persistTabState = (
+    jobId: string | undefined,
+    appliedRevision: number | undefined,
+  ): void => {
+    if (!runtimeId) return;
+    const payload = buildTabStatePayload(jobId, appliedRevision, runtimeId);
+    if (jobTabStatesEqual(tabState, payload)) return;
+    setPendingTabState({
+      baseRaw: readJobTabState(tabRef.current?.state),
+      state: payload,
+    });
     tabRef.current?.setState?.(payload);
   };
+
+  // A persisted selection from an older DSH runtime is replaced before the normal sync effect:
+  // DSH reuses job ids across runtimes, so keeping it could target an unrelated job.
+  useEffect(() => {
+    if (!staleRuntime) return;
+    const replacement = hasJobs ? pickSelectedJob(jobs, preferredJobId)?.id : undefined;
+    // Consume the tab's old `params.jobId` at this revision: it belongs to the previous runtime,
+    // and only a later explicit open (`revision` advances) may retarget the panel again.
+    persistTabState(replacement, revision);
+  }, [
+    agentId,
+    hasJobs,
+    jobs,
+    preferredJobId,
+    runtimeId,
+    staleRuntime,
+    tabState.appliedRevision,
+    revision,
+    tabState.jobId,
+    tabState.runtimeId,
+  ]);
 
   // Apply explicit Paseo 0.20+ `params.jobId` when `revision` advances past `appliedRevision`,
   // rebase `appliedRevision` after app reload (`revision` resets to 0), and persist store changes.
   useEffect(() => {
+    if (staleRuntime) return;
     if (applyParam && paramJobId) {
       selectedJobs.select(agentId, paramJobId);
       persistTabState(paramJobId, revision);
       return;
     }
-    if (rebaseRevision && preferredJobId) {
+    if (rebaseRevision) {
+      // Consume the reload's revision even when the saved job is missing, so a later explicit
+      // open is not stuck behind an older `appliedRevision`.
       persistTabState(preferredJobId, revision);
       return;
     }
@@ -121,15 +167,17 @@ function AgentBackgroundJobPanel({
   }, [
     agentId,
     applyParam,
-    hasTabSetState,
     paramJobId,
     preferredJobId,
     rebaseRevision,
     revision,
+    runtimeId,
     selectedJobs,
+    staleRuntime,
     storeJobId,
     tabState.appliedRevision,
     tabState.jobId,
+    tabState.runtimeId,
   ]);
 
   const selectJobInTab = (jobId: string): void => {
@@ -139,17 +187,16 @@ function AgentBackgroundJobPanel({
       paramJobId !== undefined ? revision : tabState.appliedRevision,
     );
   };
-
-  const { subscription, roster, rosterClosed, readyRoster, jobs, runtimeId, now } =
-    useAgentJobsRoster(agentId);
   const { isStopping, stopErrorFor, stopJob } = useJobStopper(
     agentId,
     runtimeId,
     rosterClosed,
   );
   const monospaceFont = monospaceFontForPlatform(layout.platform);
-  const hasJobs = Boolean(readyRoster && readyRoster.supported && jobs.length > 0);
   const selectedJob = hasJobs ? pickSelectedJob(jobs, preferredJobId) : undefined;
+  const preferredJobMissing = Boolean(
+    preferredJobId && hasJobs && !jobs.some((job) => job.id === preferredJobId),
+  );
   const active = selectedJob ? isBackgroundJobActive(selectedJob.status) : false;
   const note = selectedJob ? (active ? selectedJob.progress : selectedJob.detail) : undefined;
   const stopError = selectedJob ? stopErrorFor(selectedJob.id) : undefined;
@@ -200,6 +247,18 @@ function AgentBackgroundJobPanel({
       ) : (
         <>
           <JobRosterClosedBanner visible={rosterClosed} theme={theme} />
+
+          {preferredJobMissing && selectedJob ? (
+            <Text
+              style={{
+                fontSize: 12,
+                color: theme.colors.statusWarning,
+                marginBottom: 8,
+              }}
+            >
+              {`Previously selected job is no longer available. Showing ${selectedJob.id}.`}
+            </Text>
+          ) : null}
 
           {jobs.length > 1 ? (
             <ScrollView
@@ -375,7 +434,7 @@ function AgentBackgroundJobPanel({
  */
 export function createBackgroundJobPanel(selectedJobs: SelectedJobStore) {
   return function BackgroundJobPanel(props: JobPanelProps) {
-    const rawAgentId = props.params?.agentId || props.agentId;
+    const rawAgentId = (props.params?.agentId || props.agentId || "").trim();
     if (!rawAgentId) return null;
     const paramJobId =
       typeof props.params?.jobId === "string" && props.params.jobId.trim().length > 0

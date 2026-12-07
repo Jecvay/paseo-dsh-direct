@@ -88,6 +88,19 @@ export function createSelectedJobStore(): SelectedJobStore {
 export interface PersistedJobTabState {
   readonly jobId?: string;
   readonly appliedRevision?: number;
+  /** Paseo runtime generation that owns `jobId`; DSH reuses job ids across runtimes. */
+  readonly runtimeId?: string;
+}
+
+export function jobTabStatesEqual(
+  left: PersistedJobTabState,
+  right: PersistedJobTabState,
+): boolean {
+  return (
+    left.jobId === right.jobId &&
+    left.appliedRevision === right.appliedRevision &&
+    left.runtimeId === right.runtimeId
+  );
 }
 
 export function readJobTabState(raw: unknown): PersistedJobTabState {
@@ -98,14 +111,19 @@ export function readJobTabState(raw: unknown): PersistedJobTabState {
     typeof record.appliedRevision === "number" && Number.isFinite(record.appliedRevision)
       ? record.appliedRevision
       : undefined;
+  const runtimeId = trimNonEmpty(record.runtimeId);
   return {
     ...(jobId !== undefined ? { jobId } : {}),
     ...(appliedRevision !== undefined ? { appliedRevision } : {}),
+    ...(runtimeId !== undefined ? { runtimeId } : {}),
   };
 }
 
 /**
  * Resolves the preferred `jobId` for a `dsh-job` panel instance:
+ * - When `tabState.runtimeId` differs from the live roster's `runtimeId`, the persisted selection
+ *   belongs to a previous DSH runtime and is ignored; DSH reuses job ids, so the panel falls back
+ *   to the in-memory store (written by the popover before opening) or the live roster.
  * - When the host supplies an explicit `paramJobId` at a finite `revision` that is newer than
  *   `tabState.appliedRevision` (including brand-new tabs where `appliedRevision` is undefined),
  *   `paramJobId` wins so a freshly opened or retargeted tab overrides stale store entries.
@@ -119,36 +137,62 @@ export function resolvePanelJobSelection(input: {
   revision: number;
   storeJobId: string | undefined;
   tabState: PersistedJobTabState;
+  runtimeId?: string;
 }): {
   readonly jobId: string | undefined;
   readonly applyParam: boolean;
   readonly rebaseRevision: boolean;
+  readonly staleRuntime: boolean;
 } {
   const paramJobId = trimNonEmpty(input.paramJobId);
   const storeJobId = trimNonEmpty(input.storeJobId);
+  const liveRuntimeId = trimNonEmpty(input.runtimeId);
+  const staleRuntime = Boolean(
+    liveRuntimeId &&
+      input.tabState.runtimeId &&
+      input.tabState.runtimeId !== liveRuntimeId,
+  );
+  if (staleRuntime) {
+    return { jobId: storeJobId, applyParam: false, rebaseRevision: false, staleRuntime: true };
+  }
   const tabJobId = trimNonEmpty(input.tabState.jobId);
   const finiteRevision = Number.isFinite(input.revision);
   const appliedRevision = input.tabState.appliedRevision;
+  // Once a tab has an applied revision, a bare `params.jobId` is the tab's original hint, not a
+  // new retarget; a retarget always advances `revision` and is handled by `applyParam`.
+  const fallbackJobId =
+    storeJobId ?? tabJobId ?? (appliedRevision === undefined ? paramJobId : undefined);
 
   if (paramJobId && finiteRevision) {
     if (appliedRevision === undefined || input.revision > appliedRevision) {
-      return { jobId: paramJobId, applyParam: true, rebaseRevision: false };
+      return {
+        jobId: paramJobId,
+        applyParam: true,
+        rebaseRevision: false,
+        staleRuntime: false,
+      };
     }
     if (input.revision < appliedRevision) {
       return {
-        jobId: storeJobId ?? tabJobId ?? paramJobId,
+        jobId: fallbackJobId,
         applyParam: false,
         rebaseRevision: true,
+        staleRuntime: false,
       };
     }
   }
   return {
-    jobId: storeJobId ?? tabJobId ?? paramJobId,
+    jobId: fallbackJobId,
     applyParam: false,
     rebaseRevision: false,
+    staleRuntime: false,
   };
 }
 
+/**
+ * Chooses the job to show: an exact match, else the first active job, else the most recently
+ * finished job (`finishedAt`, or `startedAt` before a finish timestamp arrives).
+ */
 export function pickSelectedJob(
   jobs: readonly BackgroundJobItem[],
   preferredJobId: string | undefined,
@@ -158,7 +202,18 @@ export function pickSelectedJob(
     if (exact) return exact;
   }
   const active = jobs.find((job) => isBackgroundJobActive(job.status));
-  return active ?? jobs[0];
+  if (active) return active;
+  let newest: BackgroundJobItem | undefined;
+  for (const job of jobs) {
+    if (!newest) {
+      newest = job;
+      continue;
+    }
+    const jobEnd = job.finishedAt ?? job.startedAt;
+    const newestEnd = newest.finishedAt ?? newest.startedAt;
+    if (jobEnd > newestEnd) newest = job;
+  }
+  return newest;
 }
 
 export interface PillButtonRegistration {

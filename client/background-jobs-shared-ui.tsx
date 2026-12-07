@@ -173,7 +173,7 @@ export function useJobStopper(agentId: string, runtimeId: string, rosterClosed: 
         if (!mountedRef.current) return;
         setStopErrors((previous) => ({
           ...previous,
-          [key]: errorMessage(error),
+          [key]: `Could not stop job: ${errorMessage(error)}`,
         }));
       })
       .finally(() => {

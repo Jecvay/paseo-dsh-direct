@@ -22,13 +22,15 @@ export interface OpenJobPanelTarget {
   workspaceId: string;
   agentId: string;
   jobId: string;
+  /** Roster generation the job id came from; the host reuses ids across runtimes. */
+  runtimeId?: string;
 }
 
 interface JobsPopoverLifecycle {
   onOpen(agentId: string): void;
   onClose(agentId: string): void;
   canOpenJobPanel?: (workspaceId: string) => boolean;
-  onOpenJobPanel?: (target: OpenJobPanelTarget) => void;
+  onOpenJobPanel?: (target: OpenJobPanelTarget) => boolean | Promise<boolean>;
 }
 
 function JobRow({
@@ -188,7 +190,6 @@ function JobRow({
 
       {expanded && job.canReadOutput ? (
         <JobOutputPreview
-          key={`${runtimeId}:${job.id}`}
           agentId={agentId}
           runtimeId={runtimeId}
           jobId={job.id}
@@ -217,11 +218,15 @@ function AgentBackgroundJobsPopover({
   lifecycle: JobsPopoverLifecycle;
 }) {
   const [toggledOutput, setToggledOutput] = useState<Record<string, boolean>>({});
+  const [openError, setOpenError] = useState<string | null>(null);
   const openingPanelRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     lifecycle.onOpen(agentId);
     return () => {
+      mountedRef.current = false;
       lifecycle.onClose(agentId);
     };
   }, [agentId, lifecycle]);
@@ -269,12 +274,30 @@ function AgentBackgroundJobsPopover({
     const openJobPanel = lifecycle.onOpenJobPanel;
     if (openingPanelRef.current || !openJobPanel || !canOpenPanelNow()) return;
     openingPanelRef.current = true;
-    try {
-      closePopover();
-    } catch {
-      openingPanelRef.current = false;
-    }
-    openJobPanel({ workspaceId, agentId, jobId });
+    setOpenError(null);
+    void Promise.resolve()
+      .then(() => openJobPanel({ workspaceId, agentId, jobId, runtimeId }))
+      .then((opened) => {
+        if (!mountedRef.current) return;
+        if (opened) {
+          try {
+            closePopover();
+          } catch {
+            // The panel is already open; keep the pill usable if the host close fails.
+            openingPanelRef.current = false;
+          }
+          return;
+        }
+        openingPanelRef.current = false;
+        setOpenError("Could not open the jobs panel. Try again from the Jobs pill.");
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current) return;
+        openingPanelRef.current = false;
+        setOpenError(
+          `Could not open the jobs panel: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
   };
 
   const renderJobRow = (job: BackgroundJobItem) => {
@@ -334,6 +357,18 @@ function AgentBackgroundJobsPopover({
             </Text>
           ) : null}
         </View>
+      ) : null}
+
+      {openError ? (
+        <Text
+          style={{
+            fontSize: 12,
+            color: theme.colors.statusDanger,
+            marginBottom: 8,
+          }}
+        >
+          {openError}
+        </Text>
       ) : null}
 
       <ScrollView
