@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1060" viewBox="0 0 1600 1060" role="img" aria-labelledby="title desc">
+  <title id="title">Issue 113 修改图解：后台任务日志可以常驻在对话旁边</title>
+  <desc id="desc">上半部分是原来的问题：Jobs 临时弹层遮挡对话、切换焦点就收起，而且 Paseo 0.16 到 0.20 的面板打开能力分三档，不能用一个调用硬开。中间是修复路径：弹层新增 Panel 入口，按 Paseo 各版本的能力选择并排分屏、参数重试或右侧 Explorer 栏，打开后台任务常驻面板；面板里可以全高查看 32 KiB 滚动日志、切换多个任务并直接停止，选中任务连同当前会话代次写入面板状态，刷新或会话重启后不会误选同名任务。打开失败时弹层保留并显示提示，不改动上一次选中任务。底部是验证情况：类型检查、374 项测试、文档与打包检查通过，贡献者用 Paseo 0.16 与 0.20 浏览器实测了 Explorer 与并排分屏；真实桌面安装包、手机真机与 0.19 分屏尚未验证。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536277"/></marker>
+    <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
+    <marker id="good-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#226c59"/></marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "WenQuanYi Zen Hei", sans-serif; fill: #203043; }
+      .title { font-size: 42px; font-weight: 700; }
+      .subtitle { font-size: 22px; fill: #536277; }
+      .section { font-size: 28px; font-weight: 700; }
+      .node { font-size: 24px; font-weight: 600; text-anchor: middle; }
+      .small { font-size: 19px; fill: #536277; text-anchor: middle; }
+      .left { text-anchor: start; }
+      .label { font-size: 20px; fill: #536277; }
+      .line { fill: none; stroke: #536277; stroke-width: 4; marker-end: url(#arrow); }
+      .bad { fill: none; stroke: #b7513e; stroke-width: 4; marker-end: url(#bad-arrow); }
+      .good { fill: none; stroke: #226c59; stroke-width: 4; marker-end: url(#good-arrow); }
+    </style>
+  </defs>
+  <rect width="1600" height="1060" fill="#f6f7f9"/>
+  <text class="title" x="55" y="64">#113 · 后台任务日志可以常驻在对话旁边</text>
+  <text class="subtitle" x="57" y="102">Paseo 0.20 桌面并排分屏 · 0.16–0.18 右侧 Explorer 栏 · 0.19 兼容回退未单独实测</text>
+
+  <rect x="45" y="126" width="1510" height="322" rx="22" fill="#ffffff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="75" y="172">原来的问题</text>
+
+  <text class="label" x="78" y="204">一、临时弹层看不长久</text>
+  <rect x="75" y="218" width="250" height="82" rx="14" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="node" x="200" y="254">Jobs 临时弹层</text>
+  <text class="small" x="200" y="282">有限高度预览</text>
+  <path class="bad" d="M333 259 H387"/>
+  <rect x="395" y="218" width="300" height="82" rx="14" fill="#fff1eb" stroke="#b7513e" stroke-width="3"/>
+  <text class="node" x="545" y="254">遮挡聊天内容</text>
+  <text class="small" x="545" y="282">长日志挤在浮层里</text>
+  <path class="bad" d="M703 259 H757"/>
+  <rect x="765" y="218" width="330" height="82" rx="14" fill="#fff1eb" stroke="#b7513e" stroke-width="3"/>
+  <text class="node" x="930" y="254">切回输入框就收起</text>
+  <text class="small" x="930" y="282">没法一边对话一边看</text>
+  <path class="bad" d="M1103 259 H1157"/>
+  <rect x="1165" y="218" width="355" height="82" rx="14" fill="#fbe3dc" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="1342" y="254">只能反复点开</text>
+  <text class="small" x="1342" y="282">dev server、监听脚本、长构建</text>
+
+  <text class="label" x="78" y="340">二、Paseo 版本能力分三档</text>
+  <rect x="75" y="352" width="240" height="76" rx="12" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="node" x="195" y="385">同一个打开动作</text>
+  <text class="small" x="195" y="411">不能一套参数通用</text>
+  <path class="bad" d="M323 390 H342"/>
+  <rect x="350" y="352" width="310" height="76" rx="12" fill="#fff1eb" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="505" y="385">0.16–0.18 只有右侧栏</text>
+  <text class="small" x="505" y="411">不能指定要看的任务</text>
+  <text class="small" x="675" y="395">或</text>
+  <rect x="690" y="352" width="310" height="76" rx="12" fill="#fff1eb" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="845" y="385">0.19.x 只接受会话参数</text>
+  <text class="small" x="845" y="411">多传任务参数会直接报错</text>
+  <text class="small" x="1015" y="395">或</text>
+  <rect x="1030" y="352" width="310" height="76" rx="12" fill="#e8f5ef" stroke="#226c59" stroke-width="2"/>
+  <text class="node" x="1185" y="385">0.20+ 可指定任务并分屏</text>
+  <text class="small" x="1185" y="411">可以并排分屏打开</text>
+
+  <rect x="45" y="464" width="1510" height="356" rx="22" fill="#ffffff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="75" y="510">改后的路径</text>
+
+  <rect x="75" y="528" width="260" height="84" rx="14" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="node" x="205" y="564">点任务摘要 / 面板按钮</text>
+  <text class="small" x="205" y="592">弹层不再只给隐藏与停止</text>
+  <path class="good" d="M343 570 H397"/>
+  <rect x="405" y="528" width="315" height="84" rx="14" fill="#e8f5ef" stroke="#226c59" stroke-width="3"/>
+  <text class="node" x="562" y="564">按 Paseo 版本打开</text>
+  <text class="small" x="562" y="592">0.20 分屏 → 0.19 重试 → 0.16 侧栏</text>
+  <path class="good" d="M728 570 H782"/>
+  <rect x="790" y="528" width="315" height="84" rx="14" fill="#dff3e9" stroke="#226c59" stroke-width="4"/>
+  <text class="node" x="947" y="564">后台任务常驻面板</text>
+  <text class="small" x="947" y="592">聊天右侧持续显示日志</text>
+  <path class="good" d="M1113 570 H1167"/>
+  <rect x="1175" y="528" width="345" height="84" rx="14" fill="#dff3e9" stroke="#226c59" stroke-width="3"/>
+  <text class="node" x="1347" y="564">继续对话 + 看日志 + 停止</text>
+  <text class="small" x="1347" y="592">面板内直接停止，会话收到取消</text>
+
+  <rect x="75" y="636" width="700" height="82" rx="12" fill="#f3f8f5" stroke="#bcd9cd" stroke-width="2"/>
+  <text class="label" x="95" y="662">面板里</text>
+  <text class="small left" x="95" y="688">全高滚动、最多 32 KiB 最新日志 · 多任务切换条 · 停止按钮</text>
+  <text class="small left" x="95" y="708">查看日志不改变模型自己的读取位置</text>
+
+  <rect x="795" y="636" width="725" height="82" rx="12" fill="#f3f8f5" stroke="#bcd9cd" stroke-width="2"/>
+  <text class="label" x="815" y="662">记住选中项</text>
+  <text class="small left" x="815" y="688">选中任务 + 当前会话轮次写入面板状态，刷新或重开面板后恢复</text>
+  <text class="small left" x="815" y="708">会话重启换了轮次，旧任务作废，避免误停同名任务</text>
+
+  <text class="label" x="78" y="742">三种打开方式都失败时</text>
+  <rect x="75" y="754" width="700" height="52" rx="12" fill="#eef2f7" stroke="#7d8da3" stroke-width="2"/>
+  <text class="small left" x="95" y="786">弹层保留并显示提示，不改动上一次的选中任务</text>
+  <path class="line" d="M782 780 H840"/>
+  <rect x="850" y="754" width="670" height="52" rx="12" fill="#eef2f7" stroke="#7d8da3" stroke-width="2"/>
+  <text class="small left" x="870" y="786">不会再出现“弹层消失、面板没开、也没提示”</text>
+
+  <rect x="45" y="846" width="1510" height="184" rx="22" fill="#ffffff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="75" y="892">验证情况</text>
+  <rect x="75" y="908" width="700" height="100" rx="14" fill="#e8f5ef" stroke="#226c59" stroke-width="2"/>
+  <text class="node" x="425" y="938">已核对</text>
+  <text class="small left" x="95" y="964">类型检查 · 374 项测试 · 文档检查 · 打包检查通过</text>
+  <text class="small left" x="95" y="988">贡献者实测 0.16 / 0.20：两种布局都能打开并停止任务</text>
+  <rect x="795" y="908" width="725" height="100" rx="14" fill="#fff8e6" stroke="#b8862f" stroke-width="3"/>
+  <text class="node" x="1157" y="938">尚未验证</text>
+  <text class="small left" x="815" y="964">真实桌面安装包与手机真机未验证；0.19 分屏未单独实测</text>
+  <text class="small left" x="815" y="988">浏览器截图来自隔离环境，覆盖 0.16 与 0.20</text>
+</svg>

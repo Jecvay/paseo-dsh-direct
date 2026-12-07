@@ -1,180 +1,36 @@
-import {
-  useRpc,
-  useSubscription,
-  type PluginButtonContentProps,
-} from "@getpaseo/plugin/client";
+import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   isBackgroundJobActive,
-  MAX_JOB_OUTPUT_PREVIEW_BYTES,
-  stopAgentJob,
-  watchAgentJobOutput,
-  watchAgentJobs,
-  type AgentJobOutputEvent,
-  type AgentJobsRosterEvent,
   type BackgroundJobItem,
-  type BackgroundJobStatus,
 } from "../shared/background-jobs.js";
+import { formatJobsHeaderSummary } from "./background-jobs-model.js";
 import {
-  formatJobElapsed,
-  formatJobsHeaderSummary,
-  formatJobStatusLabel,
-} from "./background-jobs-model.js";
+  JobOutputPreview,
+  JobRosterClosedBanner,
+  JobRosterFallback,
+  JobStatusMeta,
+  JobStopButton,
+  monospaceFontForPlatform,
+  useAgentJobsRoster,
+  useJobStopper,
+} from "./background-jobs-shared-ui.js";
 
-const OUTPUT_PREVIEW_CAP_KB = Math.round(MAX_JOB_OUTPUT_PREVIEW_BYTES / 1024);
+export interface OpenJobPanelTarget {
+  workspaceId: string;
+  agentId: string;
+  jobId: string;
+  /** Roster generation the job id came from; the host reuses ids across runtimes. */
+  runtimeId?: string;
+}
 
 interface JobsPopoverLifecycle {
   onOpen(agentId: string): void;
   onClose(agentId: string): void;
-}
-
-function statusBadgeColors(
-  status: BackgroundJobStatus,
-  theme: PluginButtonContentProps["theme"],
-): { backgroundColor: string; borderColor: string; color: string } {
-  switch (status) {
-    case "running":
-      return {
-        backgroundColor: theme.colors.accent,
-        borderColor: theme.colors.accent,
-        color: theme.colors.accentForeground,
-      };
-    case "stopping":
-      return {
-        backgroundColor: theme.colors.surface2,
-        borderColor: theme.colors.border,
-        color: theme.colors.statusWarning,
-      };
-    case "completed":
-      return {
-        backgroundColor: theme.colors.surface2,
-        borderColor: theme.colors.border,
-        color: theme.colors.statusSuccess,
-      };
-    case "killed":
-      return {
-        backgroundColor: theme.colors.surface2,
-        borderColor: theme.colors.border,
-        color: theme.colors.foregroundMuted,
-      };
-    case "failed":
-      return {
-        backgroundColor: theme.colors.surface2,
-        borderColor: theme.colors.border,
-        color: theme.colors.statusDanger,
-      };
-  }
-}
-
-function ownerTag(job: BackgroundJobItem): string | undefined {
-  if (job.ownerKind === "subagent") {
-    return job.ownerLabel ? `Subagent · ${job.ownerLabel}` : "Subagent";
-  }
-  if (job.ownerKind === "shared") return "Shared";
-  return undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function JobOutputPreview({
-  agentId,
-  runtimeId,
-  jobId,
-  active,
-  monospaceFont,
-  theme,
-}: {
-  agentId: string;
-  runtimeId: string;
-  jobId: string;
-  active: boolean;
-  monospaceFont: string;
-  theme: PluginButtonContentProps["theme"];
-}) {
-  const [snapshot, setSnapshot] = useState<AgentJobOutputEvent | null>(null);
-
-  const subscription = useSubscription(
-    watchAgentJobOutput,
-    { agentId, runtimeId, jobId },
-    (event) => {
-      setSnapshot(event);
-    },
-  );
-
-  return (
-    <View
-      style={{
-        marginTop: 8,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        borderRadius: 6,
-        backgroundColor: theme.colors.surface0,
-        padding: 8,
-      }}
-    >
-      {subscription.status === "error" ? (
-        <Text style={{ fontSize: 12, color: theme.colors.statusDanger }}>
-          Could not read output: {subscription.error.message}
-        </Text>
-      ) : snapshot === null ? (
-        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
-          {subscription.status === "closed"
-            ? "Output is no longer available."
-            : "Loading output…"}
-        </Text>
-      ) : snapshot.missing && !snapshot.text ? (
-        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
-          Output is no longer available.
-        </Text>
-      ) : !snapshot.text ? (
-        <Text style={{ fontSize: 12, color: theme.colors.foregroundMuted }}>
-          {active ? "Waiting for output…" : "No output"}
-        </Text>
-      ) : (
-        <>
-          {snapshot.missing || subscription.status === "closed" ? (
-            <Text
-              style={{
-                fontSize: 11,
-                color: theme.colors.statusWarning,
-                marginBottom: 4,
-              }}
-            >
-              Output stream ended; showing last captured output.
-            </Text>
-          ) : null}
-          {snapshot.truncatedHead ? (
-            <Text
-              style={{
-                fontSize: 11,
-                color: theme.colors.foregroundMuted,
-                marginBottom: 4,
-              }}
-            >
-              {`Showing latest ${OUTPUT_PREVIEW_CAP_KB} KB`}
-            </Text>
-          ) : null}
-          <ScrollView style={{ maxHeight: 150 }} nestedScrollEnabled>
-            <Text
-              selectable
-              style={{
-                fontFamily: monospaceFont,
-                fontSize: 11,
-                lineHeight: 16,
-                color: theme.colors.foreground,
-              }}
-            >
-              {snapshot.text}
-            </Text>
-          </ScrollView>
-        </>
-      )}
-    </View>
-  );
+  canOpenJobPanel?: (workspaceId: string) => boolean;
+  onOpenJobPanel?: (target: OpenJobPanelTarget) => boolean | Promise<boolean>;
 }
 
 function JobRow({
@@ -189,6 +45,7 @@ function JobRow({
   monospaceFont,
   theme,
   onToggleOutput,
+  onOpenPanel,
   onStop,
 }: {
   agentId: string;
@@ -202,18 +59,57 @@ function JobRow({
   monospaceFont: string;
   theme: PluginButtonContentProps["theme"];
   onToggleOutput: () => void;
+  onOpenPanel?: () => void;
   onStop: () => void;
 }) {
   const active = isBackgroundJobActive(job.status);
-  const elapsed =
-    active || job.finishedAt !== undefined
-      ? formatJobElapsed(job.startedAt, job.finishedAt ?? now)
-      : "";
-  const attribution = ownerTag(job);
   const note = active ? job.progress : job.detail;
-  const stopPending = stopping || job.status === "stopping";
-  const stopDisabled = stopPending || rosterClosed;
-  const badgeStyle = statusBadgeColors(job.status, theme);
+  const secondaryButtonStyle = {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    backgroundColor: theme.colors.surface2,
+  };
+  const secondaryTextStyle = {
+    fontSize: 12,
+    fontWeight: "500" as const,
+    color: theme.colors.foreground,
+  };
+
+  const summaryBlock = (
+    <>
+      <Text
+        numberOfLines={expanded ? 4 : 2}
+        style={{
+          fontFamily: monospaceFont,
+          fontSize: 12,
+          lineHeight: 17,
+          fontWeight: "500",
+          color: theme.colors.foreground,
+        }}
+      >
+        {job.label}
+      </Text>
+      <JobStatusMeta job={job} now={now} theme={theme} />
+      {note ? (
+        <Text
+          numberOfLines={2}
+          style={{
+            fontSize: 11,
+            lineHeight: 15,
+            color: theme.colors.foregroundMuted,
+            marginTop: 4,
+          }}
+        >
+          {note}
+        </Text>
+      ) : null}
+    </>
+  );
+
+  const hasActions = Boolean(onOpenPanel || job.canReadOutput || job.canStop);
 
   return (
     <View
@@ -226,83 +122,38 @@ function JobRow({
         marginBottom: 8,
       }}
     >
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: 8,
-        }}
-      >
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text
-            numberOfLines={expanded ? 4 : 2}
-            style={{
-              fontFamily: monospaceFont,
-              fontSize: 12,
-              lineHeight: 17,
-              fontWeight: "500",
-              color: theme.colors.foreground,
-            }}
-          >
-            {job.label}
-          </Text>
-          <View
-            style={{
-              flexDirection: "row",
-              flexWrap: "wrap",
-              alignItems: "center",
-              gap: 6,
-              marginTop: 6,
-            }}
-          >
-            <View
-              style={{
-                borderWidth: 1,
-                borderColor: badgeStyle.borderColor,
-                borderRadius: 4,
-                paddingHorizontal: 6,
-                paddingVertical: 1,
-                backgroundColor: badgeStyle.backgroundColor,
-              }}
-            >
-              <Text
-                style={{
-                  fontSize: 11,
-                  fontWeight: "600",
-                  color: badgeStyle.color,
-                }}
-              >
-                {formatJobStatusLabel(job.status)}
-              </Text>
-            </View>
-            {elapsed ? (
-              <Text style={{ fontSize: 11, color: theme.colors.foregroundMuted }}>
-                {elapsed}
-              </Text>
-            ) : null}
-            {attribution ? (
-              <Text style={{ fontSize: 11, color: theme.colors.foregroundMuted }}>
-                {attribution}
-              </Text>
-            ) : null}
-          </View>
-          {note ? (
-            <Text
-              numberOfLines={2}
-              style={{
-                fontSize: 11,
-                lineHeight: 15,
-                color: theme.colors.foregroundMuted,
-                marginTop: 4,
-              }}
-            >
-              {note}
-            </Text>
-          ) : null}
-        </View>
+      {onOpenPanel ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint="Opens job details in panel"
+          onPress={onOpenPanel}
+        >
+          {summaryBlock}
+        </Pressable>
+      ) : (
+        <View>{summaryBlock}</View>
+      )}
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      {hasActions ? (
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 6,
+            marginTop: 8,
+          }}
+        >
+          {onOpenPanel ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open panel for ${job.label}`}
+              onPress={onOpenPanel}
+              style={secondaryButtonStyle}
+            >
+              <Text style={secondaryTextStyle}>Panel</Text>
+            </Pressable>
+          ) : null}
           {job.canReadOutput ? (
             <Pressable
               accessibilityRole="button"
@@ -310,55 +161,20 @@ function JobRow({
                 expanded ? `Hide output for ${job.label}` : `Show output for ${job.label}`
               }
               onPress={onToggleOutput}
-              style={{
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                borderRadius: 6,
-                paddingHorizontal: 8,
-                paddingVertical: 4,
-                backgroundColor: theme.colors.surface2,
-              }}
+              style={secondaryButtonStyle}
             >
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: "500",
-                  color: theme.colors.foreground,
-                }}
-              >
-                {expanded ? "Hide" : "Output"}
-              </Text>
+              <Text style={secondaryTextStyle}>{expanded ? "Hide" : "Output"}</Text>
             </Pressable>
           ) : null}
-          {job.canStop ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Stop ${job.label}`}
-              disabled={stopDisabled}
-              onPress={onStop}
-              style={{
-                borderWidth: 1,
-                borderColor: theme.colors.statusDanger,
-                borderRadius: 6,
-                paddingHorizontal: 8,
-                paddingVertical: 4,
-                backgroundColor: theme.colors.surface0,
-                opacity: stopDisabled ? 0.55 : 1,
-              }}
-            >
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: theme.colors.statusDanger,
-                }}
-              >
-                {stopPending ? "Stopping…" : "Stop"}
-              </Text>
-            </Pressable>
-          ) : null}
+          <JobStopButton
+            job={job}
+            stopping={stopping}
+            rosterClosed={rosterClosed}
+            onStop={onStop}
+            theme={theme}
+          />
         </View>
-      </View>
+      ) : null}
 
       {stopError ? (
         <Text
@@ -387,23 +203,23 @@ function JobRow({
 }
 
 function AgentBackgroundJobsPopover({
+  workspaceId,
   agentId,
   theme,
   layout,
+  closePopover,
   lifecycle,
 }: {
+  workspaceId: string;
   agentId: string;
   theme: PluginButtonContentProps["theme"];
   layout: PluginButtonContentProps["layout"];
+  closePopover: () => void;
   lifecycle: JobsPopoverLifecycle;
 }) {
-  const stopRpc = useRpc(stopAgentJob);
-  const [roster, setRoster] = useState<AgentJobsRosterEvent | null>(null);
   const [toggledOutput, setToggledOutput] = useState<Record<string, boolean>>({});
-  const [stoppingKeys, setStoppingKeys] = useState<Record<string, boolean>>({});
-  const [stopErrors, setStopErrors] = useState<Record<string, string>>({});
-  const [now, setNow] = useState(() => Date.now());
-  const inFlightStopsRef = useRef(new Set<string>());
+  const [openError, setOpenError] = useState<string | null>(null);
+  const openingPanelRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -415,37 +231,30 @@ function AgentBackgroundJobsPopover({
     };
   }, [agentId, lifecycle]);
 
-  const subscription = useSubscription(
-    watchAgentJobs,
-    { agentId },
-    (event) => {
-      setRoster(event);
-    },
-  );
-
-  const rosterClosed = subscription.status === "closed";
-  const readyRoster =
-    subscription.status !== "error" && roster?.state === "ready" ? roster : null;
-  const jobs = readyRoster ? readyRoster.jobs : [];
-  const runtimeId = readyRoster ? readyRoster.runtimeId : "";
+  const { subscription, roster, rosterClosed, readyRoster, jobs, runtimeId, now } =
+    useAgentJobsRoster(agentId);
   const activeJobs: BackgroundJobItem[] = [];
   const recentJobs: BackgroundJobItem[] = [];
   for (const job of jobs) {
     if (isBackgroundJobActive(job.status)) activeJobs.push(job);
     else recentJobs.push(job);
   }
-  const hasActiveJobs = activeJobs.length > 0 && !rosterClosed;
 
-  useEffect(() => {
-    if (!hasActiveJobs) return;
-    setNow(Date.now());
-    const timer = setInterval(() => {
-      setNow(Date.now());
-    }, 1_000);
-    return () => clearInterval(timer);
-  }, [hasActiveJobs]);
-
-  const monospaceFont = layout.platform === "ios" ? "Menlo" : "monospace";
+  const { isStopping, stopErrorFor, stopJob } = useJobStopper(
+    agentId,
+    runtimeId,
+    rosterClosed,
+  );
+  const monospaceFont = monospaceFontForPlatform(layout.platform);
+  const canOpenPanelNow = (): boolean =>
+    Boolean(
+      lifecycle.onOpenJobPanel &&
+        (lifecycle.canOpenJobPanel
+          ? lifecycle.canOpenJobPanel(workspaceId)
+          : workspaceId.trim().length > 0),
+    );
+  const canOpenPanel = canOpenPanelNow();
+  const hasJobs = Boolean(readyRoster && readyRoster.supported && jobs.length > 0);
 
   const jobKey = (job: BackgroundJobItem): string => `${runtimeId}:${job.id}`;
 
@@ -461,49 +270,33 @@ function AgentBackgroundJobsPopover({
     setToggledOutput((previous) => ({ ...previous, [key]: next }));
   };
 
-  const handleStop = (job: BackgroundJobItem): void => {
-    if (!runtimeId || rosterClosed) return;
-    const key = jobKey(job);
-    if (inFlightStopsRef.current.has(key)) return;
-    inFlightStopsRef.current.add(key);
-    setStoppingKeys((previous) => ({ ...previous, [key]: true }));
-    setStopErrors((previous) => {
-      if (!(key in previous)) return previous;
-      const next = { ...previous };
-      delete next[key];
-      return next;
-    });
-    void stopRpc({ agentId, runtimeId, jobId: job.id })
-      .then((result) => {
+  const openPanelFor = (jobId: string): void => {
+    const openJobPanel = lifecycle.onOpenJobPanel;
+    if (openingPanelRef.current || !openJobPanel || !canOpenPanelNow()) return;
+    openingPanelRef.current = true;
+    setOpenError(null);
+    void Promise.resolve()
+      .then(() => openJobPanel({ workspaceId, agentId, jobId, runtimeId }))
+      .then((opened) => {
         if (!mountedRef.current) return;
-        if (result.outcome === "stale-session") {
-          setStopErrors((previous) => ({
-            ...previous,
-            [key]: "Session reloaded before this stop request arrived.",
-          }));
-        } else if (result.outcome === "not-found") {
-          setStopErrors((previous) => ({
-            ...previous,
-            [key]: "Job is no longer active.",
-          }));
+        if (opened) {
+          try {
+            closePopover();
+          } catch {
+            // The panel is already open; keep the pill usable if the host close fails.
+            openingPanelRef.current = false;
+          }
+          return;
         }
+        openingPanelRef.current = false;
+        setOpenError("Could not open the jobs panel. Try again from the Jobs pill.");
       })
       .catch((error: unknown) => {
         if (!mountedRef.current) return;
-        setStopErrors((previous) => ({
-          ...previous,
-          [key]: `Could not stop job: ${errorMessage(error)}`,
-        }));
-      })
-      .finally(() => {
-        inFlightStopsRef.current.delete(key);
-        if (!mountedRef.current) return;
-        setStoppingKeys((previous) => {
-          if (!(key in previous)) return previous;
-          const next = { ...previous };
-          delete next[key];
-          return next;
-        });
+        openingPanelRef.current = false;
+        setOpenError(
+          `Could not open the jobs panel: ${error instanceof Error ? error.message : String(error)}`,
+        );
       });
   };
 
@@ -517,106 +310,15 @@ function AgentBackgroundJobsPopover({
         job={job}
         now={now}
         expanded={isExpanded(job)}
-        stopping={stoppingKeys[key] === true}
+        stopping={isStopping(job.id)}
         rosterClosed={rosterClosed}
-        stopError={stopErrors[key]}
+        stopError={stopErrorFor(job.id)}
         monospaceFont={monospaceFont}
         theme={theme}
         onToggleOutput={() => toggleOutput(job)}
-        onStop={() => handleStop(job)}
+        onOpenPanel={canOpenPanel ? () => openPanelFor(job.id) : undefined}
+        onStop={() => stopJob(job.id)}
       />
-    );
-  };
-
-  const mutedTextStyle = { fontSize: 13, color: theme.colors.foregroundMuted } as const;
-  const renderBody = () => {
-    if (subscription.status === "error") {
-      return (
-        <View
-          style={{
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderRadius: 8,
-            backgroundColor: theme.colors.surface1,
-            padding: 10,
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 13,
-              fontWeight: "600",
-              color: theme.colors.statusDanger,
-            }}
-          >
-            Could not load jobs
-          </Text>
-          <Text
-            style={{
-              fontSize: 12,
-              color: theme.colors.foregroundMuted,
-              marginTop: 4,
-            }}
-          >
-            {subscription.error.message}
-          </Text>
-        </View>
-      );
-    }
-    if (roster === null) {
-      return (
-        <Text style={mutedTextStyle}>
-          {subscription.status === "closed"
-            ? "Job stream is unavailable."
-            : "Loading jobs…"}
-        </Text>
-      );
-    }
-    if (roster.state === "inactive") {
-      return (
-        <Text style={mutedTextStyle}>No active DSH session for this agent.</Text>
-      );
-    }
-    if (!roster.supported) {
-      return (
-        <Text style={mutedTextStyle}>
-          Background job inspection is unavailable in this DSH profile.
-        </Text>
-      );
-    }
-    if (jobs.length === 0) {
-      return <Text style={mutedTextStyle}>No active jobs</Text>;
-    }
-    return (
-      <>
-        {rosterClosed ? (
-          <Text
-            style={{
-              fontSize: 12,
-              color: theme.colors.statusWarning,
-              marginBottom: 8,
-            }}
-          >
-            Job stream closed. Reopen to refresh.
-          </Text>
-        ) : null}
-        {activeJobs.map(renderJobRow)}
-        {recentJobs.length > 0 ? (
-          <>
-            <Text
-              style={{
-                fontSize: 11,
-                fontWeight: "600",
-                color: theme.colors.foregroundMuted,
-                marginTop: activeJobs.length > 0 ? 4 : 0,
-                marginBottom: 6,
-              }}
-            >
-              Recent
-            </Text>
-            {recentJobs.map(renderJobRow)}
-          </>
-        ) : null}
-      </>
     );
   };
 
@@ -625,7 +327,7 @@ function AgentBackgroundJobsPopover({
       style={{
         paddingHorizontal: 12,
         paddingVertical: 10,
-        minWidth: layout.compact ? undefined : 320,
+        minWidth: layout.compact ? undefined : 340,
       }}
     >
       {!layout.compact || (readyRoster && readyRoster.supported) ? (
@@ -657,11 +359,51 @@ function AgentBackgroundJobsPopover({
         </View>
       ) : null}
 
+      {openError ? (
+        <Text
+          style={{
+            fontSize: 12,
+            color: theme.colors.statusDanger,
+            marginBottom: 8,
+          }}
+        >
+          {openError}
+        </Text>
+      ) : null}
+
       <ScrollView
         style={{ maxHeight: layout.compact ? 360 : 320 }}
         nestedScrollEnabled
       >
-        {renderBody()}
+        {!hasJobs ? (
+          <JobRosterFallback
+            subscription={subscription}
+            roster={roster}
+            rosterClosed={rosterClosed}
+            theme={theme}
+          />
+        ) : (
+          <>
+            <JobRosterClosedBanner visible={rosterClosed} theme={theme} />
+            {activeJobs.map(renderJobRow)}
+            {recentJobs.length > 0 ? (
+              <>
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: "600",
+                    color: theme.colors.foregroundMuted,
+                    marginTop: activeJobs.length > 0 ? 4 : 0,
+                    marginBottom: 6,
+                  }}
+                >
+                  Recent
+                </Text>
+                {recentJobs.map(renderJobRow)}
+              </>
+            ) : null}
+          </>
+        )}
       </ScrollView>
     </View>
   );
@@ -678,9 +420,11 @@ export function createBackgroundJobsPopover(lifecycle: JobsPopoverLifecycle) {
     return (
       <AgentBackgroundJobsPopover
         key={props.agentId}
+        workspaceId={props.workspaceId}
         agentId={props.agentId}
         theme={props.theme}
         layout={props.layout}
+        closePopover={props.close}
         lifecycle={lifecycle}
       />
     );

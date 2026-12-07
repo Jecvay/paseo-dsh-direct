@@ -137,7 +137,7 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 
 `shared/background-jobs.ts` 定义 `dsh.jobs.summaries`、`dsh.jobs.agent`、`dsh.jobs.output` 三个插件订阅与 `dsh.jobs.stop` RPC；订阅契约不依赖模块加载期调用 `@getpaseo/plugin` 的运行时 `defineSubscription`，`index.server.ts` 仅在宿主导出 `defineSubscription` 时注册订阅处理器，使 Paseo 0.11 至 0.15 可正常加载插件。
 
-`server/provider.ts` 在 `session.open` 阶段从宿主传入的 `config.env` 读取 `PASEO_AGENT_ID` 与可选的 `PASEO_WORKSPACE_ID`，以本次打开分配的 `session.paseoId` 作为 `runtimeId` 向 `server/background-jobs.ts` 的 `BackgroundJobsHub` 登记会话桥接，并在打开失败、会话关闭、桥接故障与连接关闭四条退出路径上按 `runtimeId` 精确注销（不会误删重开后的新代次）。输出订阅与停止请求都携带 `(agentId, runtimeId, jobId)` 围栏，且直接访问当前活动桥接而不排入 `session.lane`，既防止旧弹层的迟到停止命中重载后的新桥接，也能在模型回合运行期间立即停止任务。输出预览仅在前端展开某行时按 250 ms 间隔与 `session.jobs` 事件唤醒拉取 `session.jobs.output`，在服务端裁剪并保持最新的 32 KiB 文本快照；无展开行时不产生额外轮询。
+`server/provider.ts` 在 `session.open` 阶段从宿主传入的 `config.env` 读取 `PASEO_AGENT_ID` 与可选的 `PASEO_WORKSPACE_ID`，以本次打开分配的 `session.paseoId` 作为 `runtimeId` 向 `server/background-jobs.ts` 的 `BackgroundJobsHub` 登记会话桥接，并在打开失败、会话关闭、桥接故障与连接关闭四条退出路径上按 `runtimeId` 精确注销（不会误删重开后的新代次）。输出订阅与停止请求都携带 `(agentId, runtimeId, jobId)` 围栏，且直接访问当前活动桥接而不排入 `session.lane`，既防止旧弹层或常驻面板的迟到停止命中重载后的新桥接，也能在模型回合运行期间立即停止任务。输出预览仅在前端弹层展开某行或常驻日志面板选中可读任务时按 250 ms 间隔与 `session.jobs` 事件唤醒拉取 `session.jobs.output`，在服务端裁剪并保持最新的 32 KiB 文本快照；无输出订阅时不产生额外轮询。
 
 ## Paseo 呈现契约
 

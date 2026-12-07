@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.30
+
+- Add a resident `Jobs` log panel beside the conversation for DSH background jobs. Click a job summary or `Panel` in the Jobs popover to open it: Paseo 0.19 and later show the panel side by side on desktop, while Paseo 0.16 to 0.18 open it in the right Explorer column. The panel keeps up to 32 KiB of live tail output, switches between multiple jobs, and stops a job without ending the model turn.
+- Remember the selected job across panel reloads. The saved selection carries the DSH runtime generation, so a restarted session does not retarget a reused job id. If the saved job disappears, the panel names it and falls back to a live job; if every panel-open path fails, the popover stays open with an error instead of disappearing silently.
+- Paseo 0.11 to 0.15 keep their existing behavior: no background-job subscriptions, pill, or panel. The minimum Paseo version remains `>=0.11.0`.
+- Update the plugin to 0.2.30 and reload it; no configuration change is needed.
+
 ## 0.2.29
 
 - Show a live `Jobs` pill above the composer on Paseo 0.16 and later whenever a DSH session or its local subagents run background work. Open it to see each job's command, status, elapsed time, source, and the latest 32 KiB of output; reading that preview does not consume the model's `job_output` cursor. Stop one running job without waiting for the model turn to finish. Paseo 0.11 to 0.15 skip the pill and keep the existing conversation, settings, timeline, and idle-cleanup behavior.

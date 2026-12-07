@@ -3,12 +3,12 @@ import { z } from "zod";
 import { MAX_BRIDGE_JOB_OUTPUT_BYTES } from "./bridge-protocol.js";
 
 /**
- * Lucide icon name for the composer pill (`lucide-react-native` PascalCase export).
+ * Lucide icon name for the composer pill and job panel (`lucide-react-native` PascalCase export).
  * Paseo rejects the entire client contribution if the icon export name is invalid.
  */
 export const JOBS_PILL_ICON = "Terminal";
 
-/** Maximum retained UTF-8 preview window pushed to the client popover per expanded job. */
+/** Maximum retained UTF-8 preview window pushed to the client popover and panel per job. */
 export const MAX_JOB_OUTPUT_PREVIEW_BYTES = MAX_BRIDGE_JOB_OUTPUT_BYTES;
 
 /**
@@ -128,7 +128,7 @@ export const watchAgentJobsSummaries = defineCompatibleSubscription({
   event: agentJobsSummariesEventSchema,
 });
 
-/** Per-agent job roster streamed while the popover or bottom sheet is open. */
+/** Per-agent job roster streamed while the popover, bottom sheet, or resident panel is open. */
 export const watchAgentJobs = defineCompatibleSubscription({
   name: "dsh.jobs.agent",
   input: z.object({
@@ -137,7 +137,7 @@ export const watchAgentJobs = defineCompatibleSubscription({
   event: agentJobsRosterEventSchema,
 });
 
-/** Demand-driven non-consuming output preview streamed while one job row is expanded. */
+/** Demand-driven non-consuming output preview streamed while one job is inspected. */
 export const watchAgentJobOutput = defineCompatibleSubscription({
   name: "dsh.jobs.output",
   input: z.object({
