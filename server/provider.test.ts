@@ -7,7 +7,7 @@ import { DEFAULT_PROFILE } from "./bridge-client.js";
 import { PLUGIN_VERSION } from "./plugin-version.js";
 import { createDshProvider, validateSessionConfig } from "./provider.js";
 import { createFakeClock } from "../scripts/test-fake-clock.js";
-import { versionLine } from "./version-line.js";
+import { versionLine, versionWarningMessage } from "./version-line.js";
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2246,16 +2246,32 @@ describe("dsh provider status", () => {
     executable: string | undefined,
     detect: Parameters<typeof createDshProvider>[0]["detectDshVersion"],
     launch?: { command: string; args: string[]; env: Record<string, string> },
-  ) => createDshProvider({ configured: () => ({ executable }), createBridge: noBridge, detectDshVersion: detect }).status!({ launch });
+    startupTimeoutMs?: number,
+  ) => createDshProvider({ configured: () => ({ executable, startupTimeoutMs }), createBridge: noBridge, detectDshVersion: detect }).status!({ launch });
 
   it("declares dsh as the default command", () => {
     assert.deepEqual(createDshProvider({ createBridge: noBridge }).command, ["dsh"]);
   });
 
-  it("is available without a diagnostic when dsh is on the plugin's line", async () => {
+  it("reports the default startup timeout when dsh is on the plugin's line", async () => {
     const seen: string[] = [];
-    assert.deepEqual(await statusFor("/opt/dsh", probe(PLUGIN_VERSION, seen)), { available: true });
+    assert.deepEqual(await statusFor("/opt/dsh", probe(PLUGIN_VERSION, seen)), {
+      available: true,
+      diagnostic: "Bridge startup timeout: 15s (default)",
+    });
     assert.deepEqual(seen, ["/opt/dsh"]);
+  });
+
+  it("reports a saved startup timeout instead of the default", async () => {
+    for (const [timeoutMs, diagnostic] of [
+      [15_000, "Bridge startup timeout: 15s (plugin setting)"],
+      [300_000, "Bridge startup timeout: 300s (plugin setting)"],
+    ] as const) {
+      assert.deepEqual(await statusFor("/opt/dsh", probe(PLUGIN_VERSION), undefined, timeoutMs), {
+        available: true,
+        diagnostic,
+      });
+    }
   });
 
   it("probes the same executable connect would use: override, then launch, then dsh", async () => {
@@ -2279,10 +2295,13 @@ describe("dsh provider status", () => {
   it("is unavailable with a diagnostic naming the executable and both override paths", async () => {
     const status = await statusFor("/opt/missing-dsh", probe(""));
     assert.equal(status.available, false);
-    assert.match(status.diagnostic ?? "", /\/opt\/missing-dsh --version/);
-    assert.match(status.diagnostic ?? "", /agents\.providers\.dsh-pi\.command/);
-    assert.match(status.diagnostic ?? "", /PASEO_DSH_EXECUTABLE/);
-    assert.match(status.diagnostic ?? "", /plugin settings/);
+    const lines = (status.diagnostic ?? "").split("\n");
+    assert.match(lines[0]!, /^Could not run "\/opt\/missing-dsh --version"/);
+    assert.match(lines[0]!, /agents\.providers\.dsh-pi\.command/);
+    assert.match(lines[0]!, /PASEO_DSH_EXECUTABLE/);
+    assert.match(lines[0]!, /plugin settings/);
+    assert.equal(lines[1], "  Bridge startup timeout: 15s (default)");
+    assert.equal(lines.length, 2);
   });
 
   it("is unavailable when the version probe rejects", async () => {
@@ -2295,7 +2314,8 @@ describe("dsh provider status", () => {
   it("stays available with the line-mismatch warning for another major.minor line", async () => {
     const status = await statusFor(undefined, probe("9.9.0"));
     assert.equal(status.available, true);
-    assert.match(status.diagnostic ?? "", /detected dsh 9\.9\.0/);
+    const warning = versionWarningMessage("mismatch", PLUGIN_VERSION, "9.9.0");
+    assert.equal(status.diagnostic, `${warning}\nBridge startup timeout: 15s (default)`);
   });
 
   it("hands Paseo's launch to every bridge it creates", async () => {

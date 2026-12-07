@@ -24,6 +24,6 @@
 - **可执行文件查找顺序**：依次检查环境变量 `PASEO_DSH_EXECUTABLE`、DeepSeek Harness 设置页的 `Executable` 字段、Paseo 配置 `agents.providers.dsh-pi.command`，以及 `PATH` 中的 `dsh`（Windows 上回退至 DSH Desktop 内置 `dsh`）。
 - **Profile**：默认运行 `dsh --profile paseo`。当 `<DSH_HOME>/profiles/paseo` 不存在时，插件会运行一次 `dsh --profile paseo --from-default-profile web --dump-config` 来创建它（`DSH_HOME` 默认 `~/.dsh`）。设置环境变量 `PASEO_DSH_PROFILE` 或 DeepSeek Harness 设置页的 `Profile` 字段（环境变量优先）可改用其他已有 profile；若所选 profile 不存在，会直接报错，不会自动创建。
 - **插件读取的环境变量**：`PASEO_DSH_EXECUTABLE`、`PASEO_DSH_PROFILE` 与 `DSH_HOME`（用于定位 profile 目录）。
-- **设置页**：支持配置 `Executable`、`Profile`、`Startup timeout`（`1`–`600` 秒，默认 `15` 秒等待桥接就绪信号），以及在 **Subagents** 下搜索和勾选子代理可用模型。改动对新会话或新启动的桥接生效。当 DSH profile 尚未显式配置子代理模型时，插件首次会默认全选当前可用模型并写入该 profile；已有配置保持不变，后续新增模型需手动勾选。若当前 profile 未提供可写的子代理设置，页面会提示该项不可用。
+- **设置页**：支持配置 `Executable`、`Profile`、`Startup timeout`（`1`–`600` 秒，默认 `15` 秒等待桥接就绪信号；冷启动较慢时可设 `120`–`300`，但 Paseo 自身的首次连接时限仍可能先生效），以及在 **Subagents** 下搜索和勾选子代理可用模型。超时错误会点名该设置，`paseo provider diagnostic dsh-pi` 会报告当前生效值。改动对新会话或新启动的桥接生效。当 DSH profile 尚未显式配置子代理模型时，插件首次会默认全选当前可用模型并写入该 profile；已有配置保持不变，后续新增模型需手动勾选。若当前 profile 未提供可写的子代理设置，页面会提示该项不可用。
 - **传递给 `dsh` 的环境**：子进程继承 Paseo daemon 的环境变量，以及 Paseo 传入的提供方（provider）或会话级环境变量。
 - **网络行为**：插件本身不发起任何网络请求，模型 API 请求均由 `dsh` 按用户自身配置发出。

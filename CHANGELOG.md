@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.28
+
+- Tell users how to recover when the DSH bridge misses its readiness deadline: when the plugin's own deadline fires before Paseo's 30-second connection limit, the error names the `Startup timeout` setting under the plugin's Connection settings and points to its `1`–`600` second range. At the `600` second maximum it says the bridge may be failing for another reason instead of suggesting a larger value.
+- Show the effective bridge startup timeout in `paseo provider diagnostic dsh-pi` (`15s (default)` or `<n>s (plugin setting)`), so a saved value can be checked without waiting for a slow launch. The settings hint now suggests `120`–`300` seconds for slow cold starts, for example on Windows; the docs explain that Paseo's own first-connection limit may still end the initial connection at 30 seconds.
+- Document that Paseo stores plugin settings per plugin ID (the installation record) and deletes them when the installation is removed. Note the needed timeout before switching install source, then enter it again after the new installation starts. The plugin cannot migrate settings across plugin IDs.
+- Update the plugin to 0.2.28 and reload it; no configuration change is needed. The default startup timeout remains `15` seconds.
+
 ## 0.2.27
 
 - Name the Paseo plugin listing **DeepSeek Harness Direct** (`DeepSeek Harness 直连版` for the `zh-CN` registry listing), refresh the English and Simplified Chinese descriptions, and add `OVERVIEW.zh-CN.md` for the Simplified Chinese listing. The provider label inside Paseo stays **DeepSeek Harness** (`dsh-pi`); the registry listing and the plugin's entry in current Paseo read **DeepSeek Harness Direct**.

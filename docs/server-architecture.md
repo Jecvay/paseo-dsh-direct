@@ -58,17 +58,19 @@ profile 的顺序是非空的 `PASEO_DSH_PROFILE`、设置页里非空的 `profi
 | 桥接进程 spawn → 收到 `bridge.ready` | 默认 15 秒，显式 1–600 秒 | `startupTimeoutMs` 传给 `waitUntilReady` |
 | `bridge.initialize` 请求 | 30 秒 | 位于 ready 后，独立计时 |
 
-超过就绪窗口时报 `DSH bridge did not become ready within <n>ms`，并走桥接清理路径。收到 ready 仅结束就绪等待，后续初始化和会话打开仍须完成。连接关闭会等待已接收的启动完成并清理取得的桥接，因此较长就绪等待也可能延长连接关闭。插件卸载、宿主断开或终止信号会先取消尚未完成的启动，终止自己创建的启动进程并等待临时目录清理；已完成启动的桥接仍由 Provider 的既有关闭路径释放。
+超过就绪窗口时报 `DSH bridge did not become ready within <n>ms`，并在同一错误里提示在插件设置中调整 `Startup timeout`（1–600 秒）后重试；等待已经设为 600 秒上限时，错误改为说明桥接可能另有故障，不再建议继续调高。随后走桥接清理路径。Provider 状态诊断会列出当前生效的桥接启动等待（默认值或插件设置），可用 `paseo provider diagnostic dsh-pi` 核对保存的值是否生效。收到 ready 仅结束就绪等待，后续初始化和会话打开仍须完成。连接关闭会等待已接收的启动完成并清理取得的桥接，因此较长就绪等待也可能延长连接关闭。插件卸载、宿主断开或终止信号会先取消尚未完成的启动，终止自己创建的启动进程并等待临时目录清理；已完成启动的桥接仍由 Provider 的既有关闭路径释放。
 
 Paseo 的以下固定版本在 `packages/server/src/server/plugins/runtime.ts` 中为 `provider.connect` 与普通插件 RPC 设置 30 秒外层时限：
 
 | Paseo 版本 | 固定源码 |
 |---|---|
 | 0.11（最低支持版本） | [runtime.ts @ 22488d4](https://github.com/getpaseo/paseo/blob/22488d4502cd0c8a4ee4619af991762f071b60a7/packages/server/src/server/plugins/runtime.ts) |
-| 0.14（开发 SDK 版本） | [runtime.ts @ 8c6de84](https://github.com/getpaseo/paseo/blob/8c6de842a3157530c26a7a94c78a3d647fb96ce9/packages/server/src/server/plugins/runtime.ts) |
+| 0.14 | [runtime.ts @ 8c6de84](https://github.com/getpaseo/paseo/blob/8c6de842a3157530c26a7a94c78a3d647fb96ce9/packages/server/src/server/plugins/runtime.ts) |
 | 0.15.3 | [runtime.ts @ d91ae13](https://github.com/getpaseo/paseo/blob/d91ae138cb931447635e94296023414a58bedcc5/packages/server/src/server/plugins/runtime.ts) |
+| 0.17.3（当前开发 SDK 版本） | [runtime.ts @ dd7c049](https://github.com/getpaseo/paseo/blob/dd7c0499a8c311fae7b3244722a64d73cc178e4a/packages/server/src/server/plugins/runtime.ts) |
+| 0.19.3（问题 #108 报告版本） | [runtime.ts @ 1837132](https://github.com/getpaseo/paseo/blob/18371323bb4e1293dd39a99349ffbe973b7db441/packages/server/src/server/plugins/runtime.ts) |
 
-这些版本中，已连接的 `session.open` 事件路径没有同类外层计时器。目录发现经 Provider connect，子代理设置读写经普通插件 RPC；它们可能先触及宿主的 30 秒时限，不能用 600 秒设置承诺端到端等待。RPC 超时不保证取消底层 task，子代理设置保存可能稍后提交，重试前应重新读取并核对当前状态。
+这些版本中，已连接的 `session.open` 事件路径没有同类外层计时器。目录发现经 Provider connect，子代理设置读写经普通插件 RPC；它们可能先触及宿主的 30 秒时限，不能用 600 秒设置承诺端到端等待。首次连接超过 30 秒时，宿主会在插件等待窗口结束前报 `Plugin provider connection timed out`，这条消息不点名 `Startup timeout`；更大的设置只对连接建立后的新桥接生效。RPC 超时不保证取消底层 task，子代理设置保存可能稍后提交，重试前应重新读取并核对当前状态。
 
 插件启动的每个 dsh 进程（建 profile、`--dump-config` 行检查、起桥、`--version` 探测）都经 `spawnDsh`（`server/dsh-spawn.ts`）启动，它用 `resolveDshSpawn` 定出最终的 `command` / `args` / `env`。非 Windows 平台原样透传。Windows 上 npm 只为 `dsh` 生成 `dsh.cmd` / `dsh.ps1` 包装脚本：Node 不经 shell 不按 PATHEXT 找 `.cmd`、也拒绝直接 spawn `.cmd`，`.ps1` 包装脚本在 stdin 为管道时等 EOF 才启动。命令解析到这类包装脚本（显式路径，或按大小写不敏感的 `PATH` 查找、同目录无 `dsh.exe`/`dsh.com`）时，按包装脚本所在布局改为执行它内部执行的命令：
 
