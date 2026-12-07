@@ -1,8 +1,165 @@
 import {
   isBackgroundJobActive,
   type AgentJobsSummary,
+  type BackgroundJobItem,
   type BackgroundJobStatus,
 } from "../shared/background-jobs.js";
+
+/** Registered Paseo composer pill ID (`addComposerPill`, lowercase slug required by Paseo). */
+export const JOBS_PILL_ID = "dsh-jobs";
+
+/** Registered Paseo agent panel ID (`addAgentPanel`, lowercase slug required by Paseo). */
+export const JOBS_PANEL_ID = "dsh-job";
+
+function trimNonEmpty(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export interface SelectedJobStore {
+  select(agentId: string, jobId: string): void;
+  get(agentId: string): string | undefined;
+  subscribe(agentId: string, listener: () => void): () => void;
+  clear(agentId: string): void;
+  clearAll(): void;
+}
+
+/**
+ * Per-agent selected job store shared between the composer popover and the
+ * resident `dsh-job` panel. Carries the chosen `jobId` on Paseo 0.16–0.19
+ * (where panel open APIs do not accept custom `jobId` params) and keeps an
+ * already-open panel responsive across popover switches on Paseo 0.20+.
+ */
+export function createSelectedJobStore(): SelectedJobStore {
+  const entries = new Map<string, string>();
+  const listenersByAgent = new Map<string, Set<() => void>>();
+
+  const notify = (agentId: string): void => {
+    const listeners = listenersByAgent.get(agentId);
+    if (!listeners) return;
+    for (const listener of [...listeners]) {
+      listener();
+    }
+  };
+
+  return {
+    select(agentId, jobId) {
+      const normalizedAgent = trimNonEmpty(agentId);
+      const normalizedJob = trimNonEmpty(jobId);
+      if (!normalizedAgent || !normalizedJob) return;
+      if (entries.get(normalizedAgent) === normalizedJob) return;
+      entries.set(normalizedAgent, normalizedJob);
+      notify(normalizedAgent);
+    },
+    get(agentId) {
+      return entries.get(agentId.trim());
+    },
+    subscribe(agentId, listener) {
+      const normalizedAgent = trimNonEmpty(agentId);
+      if (!normalizedAgent) return () => undefined;
+      let set = listenersByAgent.get(normalizedAgent);
+      if (!set) {
+        set = new Set();
+        listenersByAgent.set(normalizedAgent, set);
+      }
+      const entry = () => listener();
+      set.add(entry);
+      return () => {
+        if (!set.delete(entry)) return;
+        if (set.size === 0) listenersByAgent.delete(normalizedAgent);
+      };
+    },
+    clear(agentId) {
+      const normalizedAgent = agentId.trim();
+      if (!entries.delete(normalizedAgent)) return;
+      notify(normalizedAgent);
+    },
+    clearAll() {
+      const affected = [...entries.keys()];
+      entries.clear();
+      for (const agentId of affected) {
+        notify(agentId);
+      }
+    },
+  };
+}
+
+export interface PersistedJobTabState {
+  readonly jobId?: string;
+  readonly appliedRevision?: number;
+}
+
+export function readJobTabState(raw: unknown): PersistedJobTabState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const record = raw as Record<string, unknown>;
+  const jobId = trimNonEmpty(record.jobId);
+  const appliedRevision =
+    typeof record.appliedRevision === "number" && Number.isFinite(record.appliedRevision)
+      ? record.appliedRevision
+      : undefined;
+  return {
+    ...(jobId !== undefined ? { jobId } : {}),
+    ...(appliedRevision !== undefined ? { appliedRevision } : {}),
+  };
+}
+
+/**
+ * Resolves the preferred `jobId` for a `dsh-job` panel instance:
+ * - When the host supplies an explicit `paramJobId` at a finite `revision` that is newer than
+ *   `tabState.appliedRevision` (including brand-new tabs where `appliedRevision` is undefined),
+ *   `paramJobId` wins so a freshly opened or retargeted tab overrides stale store entries.
+ * - When `revision < tabState.appliedRevision` (Paseo 0.20 resets the in-memory `revision`
+ *   counter to `0` across app reloads while preserving `tab.state`), keep the user's saved
+ *   selection and signal `rebaseRevision: true` so the panel rebases `appliedRevision` to the
+ *   reloaded `revision` (allowing the next `0 -> 1` retarget to take effect).
+ */
+export function resolvePanelJobSelection(input: {
+  paramJobId: string | undefined;
+  revision: number;
+  storeJobId: string | undefined;
+  tabState: PersistedJobTabState;
+}): {
+  readonly jobId: string | undefined;
+  readonly applyParam: boolean;
+  readonly rebaseRevision: boolean;
+} {
+  const paramJobId = trimNonEmpty(input.paramJobId);
+  const storeJobId = trimNonEmpty(input.storeJobId);
+  const tabJobId = trimNonEmpty(input.tabState.jobId);
+  const finiteRevision = Number.isFinite(input.revision);
+  const appliedRevision = input.tabState.appliedRevision;
+
+  if (paramJobId && finiteRevision) {
+    if (appliedRevision === undefined || input.revision > appliedRevision) {
+      return { jobId: paramJobId, applyParam: true, rebaseRevision: false };
+    }
+    if (input.revision < appliedRevision) {
+      return {
+        jobId: storeJobId ?? tabJobId ?? paramJobId,
+        applyParam: false,
+        rebaseRevision: true,
+      };
+    }
+  }
+  return {
+    jobId: storeJobId ?? tabJobId ?? paramJobId,
+    applyParam: false,
+    rebaseRevision: false,
+  };
+}
+
+export function pickSelectedJob(
+  jobs: readonly BackgroundJobItem[],
+  preferredJobId: string | undefined,
+): BackgroundJobItem | undefined {
+  if (preferredJobId) {
+    const exact = jobs.find((job) => job.id === preferredJobId);
+    if (exact) return exact;
+  }
+  const active = jobs.find((job) => isBackgroundJobActive(job.status));
+  return active ?? jobs[0];
+}
 
 export interface PillButtonRegistration {
   update(patch: { label: string; visible: boolean }): void;
@@ -17,6 +174,8 @@ export interface PillHostAdapter {
     visible: boolean;
   }): PillButtonRegistration;
   resolveWorkspaceId(agentId: string): Promise<string | undefined>;
+  /** Called when an agent leaves the active summaries or rotates to a new `runtimeId`. */
+  onAgentEvicted?: (agentId: string) => void;
 }
 
 interface TrackedPill {
@@ -89,7 +248,7 @@ export interface BackgroundJobsPillController {
 
 /**
  * Coordinates imperative composer pills across agents:
- * - Registers once per `(workspaceId, agentId)` and only patches `title`, `label`, `visible`
+ * - Registers once per `(workspaceId, agentId)` and only patches `label` and `visible`
  *   so a count update never re-registers (and closes) an open popover.
  * - Keeps the pill visible while the user has its popover open after the last job finishes,
  *   then hides it when the popover unmounts.
@@ -176,12 +335,17 @@ export function createBackgroundJobsPillController(
       const incoming = new Set<string>();
       for (const summary of summaries) {
         incoming.add(summary.agentId);
+        const previous = latestSummaries.get(summary.agentId);
         latestSummaries.set(summary.agentId, summary);
+        if (previous && previous.runtimeId !== summary.runtimeId) {
+          host.onAgentEvicted?.(summary.agentId);
+        }
         syncPill(summary.agentId);
       }
       for (const agentId of [...latestSummaries.keys()]) {
         if (!incoming.has(agentId)) {
           latestSummaries.delete(agentId);
+          host.onAgentEvicted?.(agentId);
           syncPill(agentId);
         }
       }
