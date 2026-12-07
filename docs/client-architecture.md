@@ -26,9 +26,15 @@ Paseo 0.11、0.14、0.15.3、0.17.3 和 0.19.3 对 Provider connect 和普通插
 
 首次初始化选择当时可用的全部模型；已有配置（包括显式关闭和空列表）不会被覆盖，后续新增模型需要手动选择。部分提供方加载失败会显示提示，其模型恢复后也不会自动加入。保存后仅支持选模的 preset 的新会话生效，已有会话保留原策略。切换 profile 或其他客户端修改设置后，旧草稿不能直接覆盖新值，须放弃修改并刷新。列表与保存使用 TanStack Query；表单使用 Paseo 跨端设置控件；分区标题用 `client/settings-section.tsx` 的 React Native 组件，采用主题前景色、18px 半粗体和标题语义。
 
+## 后台任务胶丸与弹层
+
+在 Paseo 0.16 及以上宿主中，插件通过全局轻量订阅 `dsh.jobs.summaries` 跟踪当前宿主内各 DSH 会话的活动后台任务数，并按 `(workspaceId, agentId)` 通过 `client.addComposerPill` 在输入框上方轨道注册 `Jobs` 胶丸（图标 `Terminal`，位于 `client/background-jobs-pill.tsx` 与 `client/background-jobs-model.ts`）。Paseo 0.11 至 0.15 不提供 `client.subscribe`，插件自动跳过该控件注册，不影响其他功能。
+
+当会话存在运行中或停止中的任务时，胶丸显示任务计数（如 `1 job`、`2 jobs`）；点击后在桌面与 Web 端打开锚定弹层，在移动端打开底部抽屉（`client/background-jobs-popover.tsx`）。弹层通过 `dsh.jobs.agent` 订阅该会话及已跟踪本地子代理的实时任务列表（含无主共享任务标注），展示命令文本、状态徽标、实时耗时、来源标签与进度或终态说明，并将已结束任务收拢到 `Recent` 区域。展开某行输出时按需订阅 `dsh.jobs.output`，以非消费方式展示最多 32 KB 的滚动尾部输出；只有一个任务时默认展开输出预览。点击 `Stop` 调用 `dsh.jobs.stop` 停止该任务，期间按钮置灰防重并展示 `Stopping…`。如果用户在打开弹层期间停止或等完了最后一个运行中任务，胶丸与弹层保持可见直到用户主动关闭弹层，避免在读取终态与输出时画面突然消失。缺少 `daemon.manage` 权限或订阅异常时，弹层显式展示错误原因。服务端关联与停止语义见 [服务端架构](server-architecture.md#后台任务观测与控制)。
+
 ## 时间线卡片
 
-插件用 `addTimelineRenderer` 注册三种单行卡片（`client/timeline-cards.tsx`，版本 1，schema 来自 `shared/timeline-cards.ts`，与服务端共用）：`plan-mode`（"Plan mode on/off"）、`permission-preset`（"Permission preset: <名称>"）和 `goal`（"Goal set/edited/paused/resumed/completed/blocked/cleared"，自动续跑显示为 "Goal continued (round N/M)"，设置、编辑和阻塞带目标或原因；`/goal` 命令引起的变更不出卡片，因为 DSH 已在命令输出里显示）。卡片用 `@getpaseo/plugin/client/ui` 的行组件，跟随宿主主题。与设置页的清理函数合并返回。服务端何时发出这些条目见 [服务端架构](server-architecture.md)。
+插件用 `addTimelineRenderer` 注册三种单行卡片（`client/timeline-cards.tsx`，版本 1，schema 来自 `shared/timeline-cards.ts`，与服务端共用）：`plan-mode`（"Plan mode on/off"）、`permission-preset`（"Permission preset: <名称>"）和 `goal`（"Goal set/edited/paused/resumed/completed/blocked/cleared"，自动续跑显示为 "Goal continued (round N/M)"，设置、编辑和阻塞带目标或原因；`/goal` 命令引起的变更不出卡片，因为 DSH 已在命令输出里显示）。卡片用 `@getpaseo/plugin/client/ui` 的行组件，跟随宿主主题。与设置页、后台任务胶丸的清理函数合并返回。服务端何时发出这些条目见 [服务端架构](server-architecture.md)。
 
 ## 跨端边界
 
