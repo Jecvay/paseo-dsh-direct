@@ -1,5 +1,13 @@
+import * as pluginSdk from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  stopAgentJob,
+  watchAgentJobOutput,
+  watchAgentJobs,
+  watchAgentJobsSummaries,
+} from "./shared/background-jobs.js";
 import { DSH_SETTINGS } from "./shared/settings.js";
+import { createBackgroundJobsHub } from "./server/background-jobs.js";
 import { launchDshBridge, type LaunchBridgeOptions } from "./server/bridge-client.js";
 import { currentDshConfigured } from "./server/dsh-config.js";
 import { defaultDshCommand } from "./server/dsh-spawn.js";
@@ -57,10 +65,25 @@ export default function contribute(server: PluginServerContext) {
     await refreshLaunch(paseo);
     return subagents.save(input);
   });
+  const backgroundJobs = createBackgroundJobsHub();
+  server.handle(stopAgentJob, (input) => backgroundJobs.stopJob(input));
+  // Subscription RPCs arrived in Paseo 0.16.0; skip registration on 0.11–0.15 hosts.
+  if (typeof (pluginSdk as Record<string, unknown>).defineSubscription === "function") {
+    server.handle(watchAgentJobsSummaries, (_input, context) => {
+      backgroundJobs.subscribeSummaries(context);
+    });
+    server.handle(watchAgentJobs, (input, context) => {
+      backgroundJobs.subscribeAgentJobs(input, context);
+    });
+    server.handle(watchAgentJobOutput, (input, context) => {
+      backgroundJobs.subscribeJobOutput(input, context);
+    });
+  }
   const provider = createDshProvider({
     configured,
     observeLaunch: (launch) => { providerLaunch = launch; },
     command: defaultDshCommand(process.env),
+    jobsObserver: backgroundJobs,
     createBridge: async (launch) => {
       startup.signal.throwIfAborted();
       const { executable, profile, startupTimeoutMs } = await configured();
@@ -94,6 +117,7 @@ export default function contribute(server: PluginServerContext) {
   let shutdownTask: Promise<void> | undefined;
   const shutdown = () => (shutdownTask ??= (async () => {
     startup.abort();
+    backgroundJobs.dispose();
     await Promise.allSettled([
       subagents.dispose(),
       ...inFlight,

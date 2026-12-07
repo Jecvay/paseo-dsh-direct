@@ -124,11 +124,20 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 | `session.command` | 通过 DSH 命令服务执行一条已注册命令 |
 | `session.cancel` | 取消当前工作 |
 | `session.can_stop_runtime` | 只读检查当前会话运行时能否安全释放，返回 `{ canStop }` |
+| `session.jobs.list` | 查询当前根会话、已跟踪本地子代理及无主共享的 DSH 后台任务列表 |
+| `session.jobs.output` | 以非消费方式按绝对字节偏移读取指定任务的保留输出分片 |
+| `session.jobs.kill` | 以 `cancelled by the user` 为原因停止指定任务并立即刷新任务列表 |
 | `session.close` | 释放会话和写租约 |
 | `interaction.respond` | 回复审批或用户问答 |
 | `bridge.shutdown` | 清理运行时并结束桥接 |
 
-持久事件、实时 assistant stream、agent 状态、用量和交互请求使用不同通知。持久事件负责重放和最终事实；实时流负责逐步显示正文、思考和工具参数，不能以历史日志通知替代。`session.event` 通知在携带已关联 steer 输入时，信封上多一个可选的 `clientMessageId`；该字段只随通知传递，不写入 DSH 会话。
+持久事件、实时 assistant stream、agent 状态、用量、后台任务列表和交互请求使用不同通知。持久事件负责重放和最终事实；实时流负责逐步显示正文、思考和工具参数，不能以历史日志通知替代。`session.event` 通知在携带已关联 steer 输入时，信封上多一个可选的 `clientMessageId`；该字段只随通知传递，不写入 DSH 会话。`session.jobs` 通知监听 `ctx.jobs.events` 的生命周期变化（忽略纯输出事件），按根会话以 100 ms 窗口合并推送，避免短耗时前台 `bash` 调用引起界面闪烁。
+
+### 后台任务观测与控制
+
+`shared/background-jobs.ts` 定义 `dsh.jobs.summaries`、`dsh.jobs.agent`、`dsh.jobs.output` 三个插件订阅与 `dsh.jobs.stop` RPC；订阅契约不依赖模块加载期调用 `@getpaseo/plugin` 的运行时 `defineSubscription`，`index.server.ts` 仅在宿主导出 `defineSubscription` 时注册订阅处理器，使 Paseo 0.11 至 0.15 可正常加载插件。
+
+`server/provider.ts` 在 `session.open` 阶段从宿主传入的 `config.env` 读取 `PASEO_AGENT_ID` 与可选的 `PASEO_WORKSPACE_ID`，以本次打开分配的 `session.paseoId` 作为 `runtimeId` 向 `server/background-jobs.ts` 的 `BackgroundJobsHub` 登记会话桥接，并在打开失败、会话关闭、桥接故障与连接关闭四条退出路径上按 `runtimeId` 精确注销（不会误删重开后的新代次）。输出订阅与停止请求都携带 `(agentId, runtimeId, jobId)` 围栏，且直接访问当前活动桥接而不排入 `session.lane`，既防止旧弹层的迟到停止命中重载后的新桥接，也能在模型回合运行期间立即停止任务。输出预览仅在前端展开某行时按 250 ms 间隔与 `session.jobs` 事件唤醒拉取 `session.jobs.output`，在服务端裁剪并保持最新的 32 KB 文本快照；无展开行时不产生额外轮询。
 
 ## Paseo 呈现契约
 
@@ -170,7 +179,7 @@ Paseo 的 Import session 入口查询 DSH 原生历史。Provider 持久化数�
 
 Provider 在连接和会话层协商 `session.can_stop_runtime`。Paseo 0.14 在满足宿主条件且空闲一小时后可以释放可恢复运行时；旧宿主不协商此能力，不发送安全查询。查询只判断能否释放，实际关闭仍由宿主发起。
 
-Provider 先确认会话已就绪、开启持久化且没有活动回合、分发、交互或进行中的操作，再请求桥接检查 DSH 内部工作。关闭桥接会退出整个 DSH 进程，因此 `server/dsh/runtime-safety.ts` 检查该进程内全部 agent 的执行状态、inbox、活动目标及已注册调度，并检查全进程后台任务，涵盖自定义 profile 自行启动的工作。`subagent/start` 到 `subagent/end` 之间的全部原生子代理运行也阻止回收，包括不在本地 agent 表里或无法归属会话的外部后端。子代理完成通知送达父会话、收尾结束后才解除该项保护。
+Provider 先确认会话已就绪、开启持久化且没有活动回合、分发、交互或进行中的操作，再请求桥接检查 DSH 内部工作。关闭桥接会退出整个 DSH 进程，因此 `server/dsh/runtime-safety.ts` 检查该进程内全部 agent 的执行状态、inbox、活动目标及已注册调度，并对每个活动 agent 分别调用 `jobs.list(agent.id)`（补充检查 `jobs.list()`）覆盖主会话、子代理、自定义 profile 自行启动的工作以及无主任务。调度检查优先调用无分页的 `schedule.catalog()`（仅允许 `paused` 或 `ended` 且无 `executionActive` 的条目），缺少 `catalog()` 时回退兼容数组与分页对象两种格式的 `schedule.list()`。`subagent/start` 到 `subagent/end` 之间的全部原生子代理运行也阻止回收，包括不在本地 agent 表里或无法归属会话的外部后端。子代理完成通知送达父会话、收尾结束后才解除该项保护。
 
 桥接的必需检查接口（如 `agents.list`、`jobs.list` 与 agent inbox）缺失、读取失败或仍有工作时返回 `canStop: false`，不影响普通会话。Provider 在查询结束后重新核对会话及活动状态；查询期间出现新活动时不放行。超时、无效响应与查询失败均不能作为安全停止的依据。成功仅回复同名事件及原请求和会话标识，不另发 `request.completed`。
 
@@ -182,6 +191,6 @@ Paseo 0.14 提供的每 agent 工具和会话打开钩子注入的 MCP server �
 
 请求超时、协议失败和进程退出须结束挂起请求。关闭时先请求桥接释放 agent、等待持久化清理；无法正常退出的子进程采用有界终止。活动回合、工具和交互不能在进程退出后保留永久运行状态。
 
-插件卸载、宿主 IPC 断开（`disconnect`）与终止信号（`SIGTERM`、`SIGINT`）共用 `index.server.ts` 的清理路径：取消未完成的桥接启动、收尾子代理设置桥接、关闭全部已建立的 Provider 连接，并等待正在建立的连接结束（启动取消后晚到的连接会立即关闭），以释放会话写租约。宿主断开或收到终止信号时，插件 worker 在清理完成后主动退出，最多等待 10 秒；正常卸载由宿主调用同一清理函数，清理完成后由宿主结束 worker（理由见 [断开清理决策](../.agents/notes/implemented/bug-fix/2026-11-19-close-bridges-on-worker-disconnect.md)）。
+插件卸载、宿主 IPC 断开（`disconnect`）与终止信号（`SIGTERM`、`SIGINT`）共用 `index.server.ts` 的清理路径：取消未完成的桥接启动、释放后台任务订阅与状态（`BackgroundJobsHub.dispose`）、收尾子代理设置桥接、关闭全部已建立的 Provider 连接，并等待正在建立的连接结束（启动取消后晚到的连接会立即关闭），以释放会话写租约。宿主断开或收到终止信号时，插件 worker 在清理完成后主动退出，最多等待 10 秒；正常卸载由宿主调用同一清理函数，清理完成后由宿主结束 worker（理由见 [断开清理决策](../.agents/notes/implemented/bug-fix/2026-11-19-close-bridges-on-worker-disconnect.md)）。
 
 空闲回收的取舍见 [安全停止决策](../.agents/notes/implemented/architecture/2026-10-31-paseo-idle-runtime-safety.md)，桥接与 profile 的其他理由见 `.agents/notes/implemented/`；行为验收见 [Alpha 验收规范](alpha-acceptance.md)。

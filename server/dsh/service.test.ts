@@ -122,7 +122,7 @@ function fixture(
     approval: {},
     permissionPresets: undefined,
     commands: options.commands,
-    jobs: options.jobs ?? { list: () => [] },
+    jobs: "jobs" in options ? options.jobs : { list: () => [] },
     goals: options.goals,
     schedule: options.schedule,
     skills: options.skills,
@@ -1439,4 +1439,314 @@ test("leaves a steer without a clientMessageId untagged", async () => {
   f.listener("session/event")(f.agent.session, event as never);
   assert.deepEqual(f.notifications.at(-1), { method: "session.event", params: { sessionId: "s-steer", event, images: [] } });
   await f.bridge.shutdown();
+});
+
+test("bridge parses and serves session.jobs.list, session.jobs.output, session.jobs.kill and coalesced session.jobs", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const method of ["session.jobs.list", "session.jobs.output", "session.jobs.kill"] as const) {
+    const parsed = parseRequest(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { sessionId: "s-1" } }));
+    assert.equal(parsed.method, method);
+  }
+
+  type JobRecord = {
+    id: string;
+    kind: string;
+    label: string;
+    owner?: string;
+    status: "running" | "stopping" | "completed" | "killed" | "failed";
+    progress?: string;
+    detail?: string;
+    startedAt: number;
+    finishedAt?: number;
+    chunks: Array<{ at: number; text: string; channel?: string; gapBefore?: true }>;
+  };
+  const records = new Map<string, JobRecord>();
+  const eventListeners = new Set<(event: any) => void>();
+  const killedCalls: Array<{ id: string; caller?: string; reason?: string }> = [];
+  const readAtCalls: Array<{ id: string; from: number; caller?: string }> = [];
+  const toView = (job: JobRecord) => ({
+    id: job.id,
+    kind: job.kind,
+    label: job.label,
+    ...(job.owner !== undefined ? { owner: job.owner } : {}),
+    status: job.status,
+    ...(job.progress ? { progress: job.progress } : {}),
+    ...(job.detail ? { detail: job.detail } : {}),
+    startedAt: job.startedAt,
+    ...(job.finishedAt !== undefined ? { finishedAt: job.finishedAt } : {}),
+    output: {
+      total: job.chunks.reduce((sum, chunk) => sum + Buffer.byteLength(chunk.text, "utf8"), 0),
+      earliest: 0,
+    },
+  });
+  const emitJobEvent = (event: any) => {
+    for (const listener of eventListeners) listener(event);
+  };
+
+  const f = fixture({
+    jobs: {
+      list: (caller?: string) =>
+        [...records.values()]
+          .filter((job) => job.owner === undefined || job.owner === caller)
+          .map(toView),
+      get: (id: string, caller?: string) => {
+        const job = records.get(id);
+        if (!job) throw Object.assign(new Error("job not found"), { code: "JOB_NOT_FOUND" });
+        if (job.owner !== undefined && job.owner !== caller) {
+          throw Object.assign(new Error("foreign session"), { code: "JOB_FOREIGN_SESSION" });
+        }
+        return toView(job);
+      },
+      readAt: (id: string, from: number, caller?: string) => {
+        readAtCalls.push({ id, from, caller });
+        const job = records.get(id);
+        if (!job || (job.owner !== undefined && job.owner !== caller)) {
+          throw new Error("job not found");
+        }
+        const chunks = job.chunks.filter((chunk) => chunk.at + Buffer.byteLength(chunk.text, "utf8") > from);
+        const total = job.chunks.reduce((sum, chunk) => sum + Buffer.byteLength(chunk.text, "utf8"), 0);
+        return { chunks, next: total, lossy: false };
+      },
+      kill: (id: string, caller?: string, reason?: string) => {
+        killedCalls.push({ id, caller, reason });
+        const job = records.get(id);
+        if (!job || (job.owner !== undefined && job.owner !== caller)) {
+          throw new Error("job not found");
+        }
+        if (job.status !== "running" && job.status !== "stopping") return "already-finished";
+        job.status = "stopping";
+        emitJobEvent({ type: "stopping", job: toView(job) });
+        return "requested";
+      },
+      events: {
+        subscribe: (_filter, listener) => {
+          eventListeners.add(listener);
+          return () => eventListeners.delete(listener);
+        },
+      },
+    },
+  });
+
+  await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "root-jobs" });
+  const initialList = await f.bridge.handle("session.jobs.list", { sessionId: "root-jobs" });
+  assert.deepEqual(initialList, { supported: true, jobs: [] });
+
+  const childSession: HostSession = {
+    id: "child-jobs",
+    header: { id: "child-jobs", createdAt: 2, cwd: "/tmp", parentSession: "root-jobs", agentPreset: "standard" },
+    snapshotEvents: () => [],
+    requestHeader: () => undefined,
+    append: () => undefined,
+  };
+  f.listener("session/created")(childSession);
+  // Child agent-preset/selected updates fallback ownerLabel; root agent-preset/selected must not leak into childLabels.
+  f.listener("session/event")(childSession, { type: "agent-preset/selected", seq: 1, time: 2, data: { agentPreset: "researcher" } });
+  f.listener("session/event")(f.agent.session, { type: "agent-preset/selected", seq: 1, time: 2, data: { agentPreset: "root-preset" } });
+
+  // A transient foreground bash command that registers and removes inside 100ms must not emit notifications.
+  const transient: JobRecord = {
+    id: "bash-fast",
+    kind: "bash",
+    label: "ls",
+    owner: "root-jobs",
+    status: "running",
+    startedAt: 100,
+    chunks: [],
+  };
+  records.set(transient.id, transient);
+  emitJobEvent({ type: "registered", job: toView(transient) });
+  records.delete(transient.id);
+  emitJobEvent({ type: "removed", job: toView(transient) });
+  t.mock.timers.tick(100);
+  assert.equal(f.notifications.filter((n) => n.method === "session.jobs").length, 0);
+
+  // Add root, subagent, shared, and foreign jobs; output events must stay quiet.
+  records.set("bash-root", {
+    id: "bash-root",
+    kind: "bash",
+    label: "npm run watch",
+    owner: "root-jobs",
+    status: "running",
+    startedAt: 200,
+    chunks: [{ at: 0, text: "ready\n", channel: "stdout" }],
+  });
+  records.set("bash-child", {
+    id: "bash-child",
+    kind: "bash",
+    label: "pytest -q",
+    owner: "child-jobs",
+    status: "running",
+    startedAt: 150,
+    chunks: [],
+  });
+  records.set("bash-shared", {
+    id: "bash-shared",
+    kind: "bash",
+    label: "shared indexer",
+    status: "completed",
+    detail: "exit code: 0",
+    startedAt: 50,
+    finishedAt: 90,
+    chunks: [{ at: 0, text: "indexed\n", channel: "stdout" }],
+  });
+  records.set("bash-foreign", {
+    id: "bash-foreign",
+    kind: "bash",
+    label: "other session",
+    owner: "other-root",
+    status: "running",
+    startedAt: 10,
+    chunks: [{ at: 0, text: "secret\n", channel: "stdout" }],
+  });
+
+  emitJobEvent({ type: "output", id: "bash-root", owner: "root-jobs", total: 6 });
+  t.mock.timers.tick(100);
+  assert.equal(f.notifications.filter((n) => n.method === "session.jobs").length, 0);
+
+  emitJobEvent({ type: "registered", job: toView(records.get("bash-root")!) });
+  t.mock.timers.tick(100);
+  const pushed = f.notifications.filter((n) => n.method === "session.jobs");
+  assert.equal(pushed.length, 1);
+  const pushedJobs = (pushed[0]!.params as { sessionId: string; jobs: Array<{ id: string; ownerKind: string; ownerLabel?: string; canStop: boolean; canReadOutput: boolean }> }).jobs;
+  assert.deepEqual(
+    pushedJobs.map((j) => [j.id, j.ownerKind, j.ownerLabel, j.canStop, j.canReadOutput]),
+    [
+      ["bash-child", "subagent", "researcher", true, true],
+      ["bash-root", "root", undefined, true, true],
+      ["bash-shared", "shared", undefined, false, true],
+    ],
+  );
+
+  // Add >20 newer settled jobs: list truncates to 20 settled, while single-job output/kill still finds older settled job via jobs.get.
+  for (let i = 0; i < 22; i++) {
+    records.set(`bash-old-${i}`, {
+      id: `bash-old-${i}`,
+      kind: "bash",
+      label: `done ${i}`,
+      owner: "root-jobs",
+      status: "completed",
+      startedAt: 100 + i,
+      finishedAt: 1000 + i,
+      chunks: [],
+    });
+  }
+  const capped = await f.bridge.handle("session.jobs.list", { sessionId: "root-jobs" });
+  assert.equal(capped.jobs.length, 22); // 2 active + 20 newest settled
+  const olderSettledOutput = await f.bridge.handle("session.jobs.output", {
+    sessionId: "root-jobs",
+    jobId: "bash-shared",
+    fromByte: 0,
+  });
+  assert.equal(olderSettledOutput.job?.id, "bash-shared");
+  assert.equal(olderSettledOutput.chunks[0]?.text, "indexed\n");
+  const olderSettledKill = await f.bridge.handle("session.jobs.kill", {
+    sessionId: "root-jobs",
+    jobId: "bash-shared",
+  });
+  assert.deepEqual(olderSettledKill, { outcome: "already-finished" });
+
+  // Non-consuming output read validates fromByte, rejects foreign jobs without calling readAt, and reads visible jobs.
+  await assert.rejects(
+    () => f.bridge.handle("session.jobs.output", { sessionId: "root-jobs", jobId: "bash-root", fromByte: -1 }),
+    /fromByte/,
+  );
+  const readsBeforeForeign = readAtCalls.length;
+  const foreignOutput = await f.bridge.handle("session.jobs.output", {
+    sessionId: "root-jobs",
+    jobId: "bash-foreign",
+    fromByte: 0,
+  });
+  assert.equal(foreignOutput.job, null);
+  assert.equal(readAtCalls.length, readsBeforeForeign);
+
+  const output = await f.bridge.handle("session.jobs.output", {
+    sessionId: "root-jobs",
+    jobId: "bash-root",
+    fromByte: 0,
+  });
+  assert.equal(output.chunks.length, 1);
+  assert.equal(output.chunks[0]?.text, "ready\n");
+  assert.equal(output.nextByte, 6);
+  assert.deepEqual(readAtCalls.at(-1), { id: "bash-root", from: 0, caller: "root-jobs" });
+
+  // Oversized output chunks are bounded to 32 KiB on UTF-8 boundaries before JSON-RPC serialization.
+  const oversizedText = "中".repeat(20_000); // 60,000 UTF-8 bytes
+  const expectedOversizedTotal = Buffer.byteLength("old-prefix\n" + oversizedText, "utf8");
+  records.get("bash-root")!.chunks = [
+    { at: 1_000, channel: "stdout", text: "old-prefix\n" },
+    { at: 1_100, channel: "stdout", text: oversizedText },
+  ];
+  const boundedOutput = await f.bridge.handle("session.jobs.output", {
+    sessionId: "root-jobs",
+    jobId: "bash-root",
+    fromByte: 0,
+  });
+  const totalSerializedBytes = boundedOutput.chunks.reduce(
+    (sum, chunk) => sum + Buffer.byteLength(chunk.text, "utf8"),
+    0,
+  );
+  assert.ok(totalSerializedBytes <= 32 * 1024, `expected <= 32 KiB, got ${totalSerializedBytes}`);
+  assert.equal(boundedOutput.lossy, true);
+  assert.equal(boundedOutput.chunks[0]?.gapBefore, true);
+  assert.equal(boundedOutput.chunks.some((chunk) => chunk.text.includes("\uFFFD")), false);
+  assert.equal(boundedOutput.nextByte, expectedOversizedTotal);
+
+  // An in-flight session.jobs.list must not suppress a subsequent 100 ms session.jobs notification.
+  const notificationsBeforeListRace = f.notifications.filter((n) => n.method === "session.jobs").length;
+  records.get("bash-root")!.status = "completed";
+  records.get("bash-root")!.finishedAt = 2_500;
+  emitJobEvent({ type: "settled", job: toView(records.get("bash-root")!) });
+  await f.bridge.handle("session.jobs.list", { sessionId: "root-jobs" });
+  t.mock.timers.tick(100);
+  const notificationsAfterListRace = f.notifications.filter((n) => n.method === "session.jobs");
+  assert.equal(
+    notificationsAfterListRace.length,
+    notificationsBeforeListRace + 1,
+    "listSessionJobs must not mark the new payload as already notified",
+  );
+  // Restore bash-root to running for the kill/close assertions below.
+  records.get("bash-root")!.status = "running";
+  records.get("bash-root")!.finishedAt = undefined;
+  emitJobEvent({ type: "progress", job: toView(records.get("bash-root")!) });
+  t.mock.timers.tick(100);
+
+  // Foreign jobs cannot be killed; visible subagent jobs forward "cancelled by the user" and flush immediately.
+  const foreignKill = await f.bridge.handle("session.jobs.kill", {
+    sessionId: "root-jobs",
+    jobId: "bash-foreign",
+  });
+  assert.deepEqual(foreignKill, { outcome: "not-found" });
+
+  const childKill = await f.bridge.handle("session.jobs.kill", {
+    sessionId: "root-jobs",
+    jobId: "bash-child",
+  });
+  assert.deepEqual(childKill, { outcome: "requested" });
+  assert.deepEqual(killedCalls.at(-1), {
+    id: "bash-child",
+    caller: "child-jobs",
+    reason: "cancelled by the user",
+  });
+  const afterKill = f.notifications.filter((n) => n.method === "session.jobs").at(-1)!;
+  const killedRow = (afterKill.params as { jobs: Array<{ id: string; status: string }> }).jobs.find(
+    (item) => item.id === "bash-child",
+  );
+  assert.equal(killedRow?.status, "stopping");
+
+  // Pending flush timers are cancelled on session.close without emitting late session.jobs.
+  const countBeforeClose = f.notifications.filter((n) => n.method === "session.jobs").length;
+  emitJobEvent({ type: "progress", job: toView(records.get("bash-root")!) });
+  await f.bridge.handle("session.close", { sessionId: "root-jobs" });
+  t.mock.timers.tick(200);
+  assert.equal(f.notifications.filter((n) => n.method === "session.jobs").length, countBeforeClose);
+  await f.bridge.shutdown();
+
+  // Missing jobs service degrades cleanly to supported: false.
+  const noJobs = fixture({ jobs: undefined });
+  await noJobs.bridge.handle("session.open", { cwd: "/tmp", sessionId: "root-no-jobs" });
+  assert.deepEqual(
+    await noJobs.bridge.handle("session.jobs.list", { sessionId: "root-no-jobs" }),
+    { supported: false, jobs: [] },
+  );
+  await noJobs.bridge.shutdown();
 });

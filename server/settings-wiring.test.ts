@@ -293,3 +293,71 @@ test("a connection that resolves during shutdown is closed before the worker exi
   assert.equal(f.launches[0].closed, 1);
   assert.deepEqual(f.exits, [0]);
 });
+
+test("server entry loads without defineSubscription on Paseo 0.11-0.15 and registers job subscriptions on 0.16+", async () => {
+  const externalized = await build({
+    entryPoints: [path.join(root, "index.server.ts")],
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    external: ["@getpaseo/plugin", "@getpaseo/plugin/*", "zod"],
+  });
+  const code = externalized.outputFiles[0].text;
+  const realPlugin = require("@getpaseo/plugin") as Record<string, unknown>;
+
+  for (const supportsSubscriptions of [false, true]) {
+    const pluginFacade = supportsSubscriptions
+      ? realPlugin
+      : { defineRpc: realPlugin.defineRpc, defineSettings: realPlugin.defineSettings };
+    const customRequire = (specifier: string) =>
+      specifier === "@getpaseo/plugin" ? pluginFacade : require(specifier);
+    const mod = { exports: {} as { default: (server: PluginServerContext) => () => Promise<void> } };
+    const hostProcess = Object.assign(new EventEmitter(), {
+      env: {},
+      platform: "linux",
+      stderr: Object.assign(new EventEmitter(), { write: () => true }),
+      exit: () => undefined,
+    });
+    const evaluate = new Function("require", "module", "exports", "process", code);
+    evaluate(customRequire, mod, mod.exports, hostProcess);
+
+    const registeredHandlers = new Map<string, (...args: unknown[]) => unknown>();
+    const dispose = mod.exports.default({
+      registerSettings: () => ({ read: async () => ({ status: "ready", values: {}, revision: "0" }) }),
+      registerProvider: () => undefined,
+      handle(contract: { name: string }, handler: (...args: unknown[]) => unknown) {
+        registeredHandlers.set(contract.name, handler);
+      },
+    } as unknown as PluginServerContext);
+
+    assert.equal(registeredHandlers.has("dsh.jobs.stop"), true);
+    assert.equal(registeredHandlers.has("dsh.jobs.summaries"), supportsSubscriptions);
+    assert.equal(registeredHandlers.has("dsh.jobs.agent"), supportsSubscriptions);
+    assert.equal(registeredHandlers.has("dsh.jobs.output"), supportsSubscriptions);
+    if (supportsSubscriptions) {
+      const abort = new AbortController();
+      const subContext = { push: async () => undefined, signal: abort.signal };
+      assert.equal(
+        registeredHandlers.get("dsh.jobs.summaries")!({}, subContext),
+        undefined,
+        "summaries handler must return synchronously so Paseo keeps it open",
+      );
+      assert.equal(
+        registeredHandlers.get("dsh.jobs.agent")!({ agentId: "a-1" }, subContext),
+        undefined,
+        "agent handler must return synchronously so Paseo keeps it open",
+      );
+      assert.equal(
+        registeredHandlers.get("dsh.jobs.output")!(
+          { agentId: "a-1", runtimeId: "rt-1", jobId: "bash-1" },
+          subContext,
+        ),
+        undefined,
+        "output handler must return synchronously so Paseo keeps it open",
+      );
+      abort.abort();
+    }
+    await dispose();
+  }
+});

@@ -2,6 +2,8 @@ import type { SubagentSettingsSave, SubagentSettingsView } from "./subagent-sett
 
 /** The package-owned JSONL boundary. No DSH or Node runtime imports. */
 export const BRIDGE_PROTOCOL_VERSION = 1 as const;
+/** Maximum UTF-8 bytes serialized per bridge job output slice and client preview window. */
+export const MAX_BRIDGE_JOB_OUTPUT_BYTES = 32 * 1024;
 export type JsonObject = Record<string, unknown>;
 export interface ModelSelection {
   provider: string;
@@ -188,6 +190,42 @@ export interface CommandResult {
   /** Whether the command left the agent running a model turn. */
   running: boolean;
 }
+export type BridgeJobStatus =
+  | "running"
+  | "stopping"
+  | "completed"
+  | "killed"
+  | "failed";
+export type BridgeJobOwnerKind = "root" | "subagent" | "shared";
+export interface BridgeJobSummary {
+  id: string;
+  kind: string;
+  label: string;
+  status: BridgeJobStatus;
+  ownerKind: BridgeJobOwnerKind;
+  ownerSessionId?: string;
+  ownerLabel?: string;
+  progress?: string;
+  detail?: string;
+  startedAt: number;
+  finishedAt?: number;
+  outputTotalBytes: number;
+  outputEarliestBytes: number;
+  canReadOutput: boolean;
+  canStop: boolean;
+}
+export interface BridgeJobOutputChunk {
+  at: number;
+  text: string;
+  channel?: "stdout" | "stderr" | "log";
+  gapBefore?: true;
+}
+export interface BridgeJobOutputSlice {
+  job: BridgeJobSummary | null;
+  chunks: BridgeJobOutputChunk[];
+  nextByte: number;
+  lossy: boolean;
+}
 export interface BridgeMethods {
   "bridge.initialize": { params: {}; result: BridgeInitializeResult };
   "subagent.settings.read": { params: {}; result: SubagentSettingsView };
@@ -236,6 +274,18 @@ export interface BridgeMethods {
   "session.can_stop_runtime": {
     params: { sessionId: string };
     result: { canStop: boolean };
+  };
+  "session.jobs.list": {
+    params: { sessionId: string };
+    result: { supported: boolean; jobs: BridgeJobSummary[] };
+  };
+  "session.jobs.output": {
+    params: { sessionId: string; jobId: string; fromByte?: number };
+    result: BridgeJobOutputSlice;
+  };
+  "session.jobs.kill": {
+    params: { sessionId: string; jobId: string };
+    result: { outcome: "requested" | "already-finished" | "not-found" };
   };
   "session.close": { params: { sessionId: string }; result: {} };
   "interaction.respond": {
@@ -294,6 +344,7 @@ export interface BridgeNotifications {
   "session.stream": { sessionId: string; frame: DshStreamFrame };
   "session.status": { sessionId: string; status: "idle" | "running" };
   "session.usage": { sessionId: string; usage: BridgeUsage };
+  "session.jobs": { sessionId: string; jobs: BridgeJobSummary[] };
   "session.child": {
     sessionId: string;
     parentSessionId: string;

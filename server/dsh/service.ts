@@ -4,6 +4,10 @@ import { basename, isAbsolute } from "node:path";
 import type {
   BridgeCatalog,
   BridgeInitializeResult,
+  BridgeJobOutputChunk,
+  BridgeJobOutputSlice,
+  BridgeJobStatus,
+  BridgeJobSummary,
   BridgeMethods,
   BridgeNotifications,
   BridgeUsage,
@@ -22,7 +26,7 @@ import type {
 } from "../../shared/bridge-protocol.js";
 import { SubagentSettings } from "./subagent-settings.js";
 import { canStopSessionRuntime, SubagentRunTracker } from "./runtime-safety.js";
-import { slashLine } from "../../shared/bridge-protocol.js";
+import { MAX_BRIDGE_JOB_OUTPUT_BYTES, slashLine } from "../../shared/bridge-protocol.js";
 import type { ToolImageOutcome } from "../../shared/bridge-protocol.js";
 import { materializeToolImages } from "./tool-images.js";
 import type {
@@ -31,6 +35,7 @@ import type {
   HostContext,
   HostHandle,
   HostHelpers,
+  HostJobView,
   HostServices,
   HostSession,
   ModelSelectionRef,
@@ -144,6 +149,16 @@ export function missingHostSurface(ctx: HostContext): string[] {
   return missing;
 }
 
+const JOBS_FLUSH_MS = 100;
+const MAX_RETAINED_SETTLED_JOBS = 20;
+const BRIDGE_JOB_STATUSES = new Set<BridgeJobStatus>([
+  "running",
+  "stopping",
+  "completed",
+  "killed",
+  "failed",
+]);
+
 export class BridgeService {
   private readonly owned = new Map<string, RecordEntry>();
   private readonly opening = new Map<string, Promise<SessionOpenResult>>();
@@ -151,6 +166,7 @@ export class BridgeService {
   private readonly roots = new Set<string>();
   private readonly tracked = new Set<string>();
   private readonly childrenByRoot = new Map<string, Set<string>>();
+  private readonly childLabels = new Map<string, { label?: string; agentPreset?: string }>();
   private readonly inheritedEventCount = new Map<string, number>();
   private readonly parent = new Map<string, string>();
   private readonly commandAborts = new Map<string, AbortController>();
@@ -159,6 +175,9 @@ export class BridgeService {
   private readonly subscriptions: Array<() => void> = [];
   /** Last usage payload sent per session, so an unchanged fold is not re-sent. */
   private readonly lastUsage = new Map<string, string>();
+  /** Last background-jobs payload sent per root session, so unchanged rosters stay quiet. */
+  private readonly lastJobsPayload = new Map<string, string>();
+  private readonly jobsFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Folded titles per session id, so repeated import listings stay cheap. */
   private readonly titles = new Map<string, string>();
   private stopping = false;
@@ -198,6 +217,10 @@ export class BridgeService {
                 ownEvents,
                 session.header.agentPreset,
               );
+              this.updateChildLabel(sessionId, {
+                ...(meta.label ? { label: meta.label } : {}),
+                ...(meta.agentPreset ? { agentPreset: meta.agentPreset } : {}),
+              });
               notify("session.child", {
                 sessionId,
                 parentSessionId,
@@ -220,6 +243,28 @@ export class BridgeService {
           session.inheritedEventCount ??
           0;
         if (event.seq < inherited) return;
+        if (!this.roots.has(sessionId)) {
+          let labelChanged = false;
+          if (
+            event.type === "subagent/descriptor" &&
+            typeof event.data.label === "string" &&
+            event.data.label
+          ) {
+            labelChanged = this.updateChildLabel(sessionId, { label: event.data.label });
+          } else if (
+            event.type === "agent-preset/selected" &&
+            typeof event.data.agentPreset === "string" &&
+            event.data.agentPreset
+          ) {
+            labelChanged = this.updateChildLabel(sessionId, {
+              agentPreset: event.data.agentPreset,
+            });
+          }
+          if (labelChanged) {
+            const rootId = this.rootForId(sessionId);
+            if (rootId) this.scheduleJobsRefresh(rootId);
+          }
+        }
         // Tag the committed steer message with the host client ID before any await,
         // keeping the tag in the same notification payload as the event so a
         // reordered RPC response cannot separate them.
@@ -333,6 +378,22 @@ export class BridgeService {
         this.rootForId(childId),
       ),
     );
+    const jobsService = this.jobsService();
+    if (jobsService?.events && typeof jobsService.events.subscribe === "function") {
+      this.subscriptions.push(
+        jobsService.events.subscribe({ owners: "all" }, (event) => {
+          // Output chunks never change the roster; preview readers pull via readAt.
+          if (event.type === "output" || !event.job) return;
+          const owner = event.job.owner === undefined ? undefined : String(event.job.owner);
+          if (owner === undefined) {
+            for (const rootId of this.roots) this.scheduleJobsRefresh(rootId);
+            return;
+          }
+          const rootId = this.rootForId(owner);
+          if (rootId) this.scheduleJobsRefresh(rootId);
+        }),
+      );
+    }
   }
 
   /**
@@ -458,9 +519,375 @@ export class BridgeService {
     this.childrenByRoot.delete(rootId);
     for (const childId of children) {
       this.tracked.delete(childId);
+      this.childLabels.delete(childId);
       this.lastUsage.delete(childId);
       this.inheritedEventCount.delete(childId);
     }
+  }
+
+  private updateChildLabel(
+    sessionId: string,
+    patch: { label?: string; agentPreset?: string },
+  ): boolean {
+    const previous = this.childLabels.get(sessionId);
+    const before = previous?.label ?? previous?.agentPreset;
+    const next = {
+      label: patch.label ?? previous?.label,
+      agentPreset: patch.agentPreset ?? previous?.agentPreset,
+    };
+    if (!next.label && !next.agentPreset) return false;
+    this.childLabels.set(sessionId, next);
+    return (next.label ?? next.agentPreset) !== before;
+  }
+
+  private childLabel(sessionId: string): string | undefined {
+    const entry = this.childLabels.get(sessionId);
+    return entry?.label ?? entry?.agentPreset;
+  }
+
+  private cancelJobsFlushTimer(rootId: string): void {
+    const timer = this.jobsFlushTimers.get(rootId);
+    if (timer) {
+      clearTimeout(timer);
+      this.jobsFlushTimers.delete(rootId);
+    }
+  }
+
+  private clearRootJobs(rootId: string): void {
+    this.cancelJobsFlushTimer(rootId);
+    this.lastJobsPayload.delete(rootId);
+  }
+
+  private jobsService(): HostServices["jobs"] {
+    try {
+      return this.ctx.get("jobs");
+    } catch {
+      return undefined;
+    }
+  }
+
+  private jobCallers(rootId: string): string[] {
+    return [rootId, ...(this.childrenByRoot.get(rootId) ?? [])];
+  }
+
+  private scheduleJobsRefresh(rootId: string): void {
+    if (
+      this.stopping ||
+      this.closing.has(rootId) ||
+      !this.roots.has(rootId) ||
+      this.jobsFlushTimers.has(rootId)
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.jobsFlushTimers.delete(rootId);
+      this.publishSessionJobs(rootId);
+    }, JOBS_FLUSH_MS);
+    timer.unref?.();
+    this.jobsFlushTimers.set(rootId, timer);
+  }
+
+  private publishSessionJobs(rootId: string): void {
+    this.cancelJobsFlushTimer(rootId);
+    if (
+      this.stopping ||
+      this.closing.has(rootId) ||
+      !this.roots.has(rootId) ||
+      !this.owned.has(rootId)
+    ) {
+      return;
+    }
+    const { supported, jobs } = this.collectSessionJobs(rootId);
+    if (!supported) return;
+    const signature = JSON.stringify(jobs);
+    if (this.lastJobsPayload.get(rootId) === signature) return;
+    this.lastJobsPayload.set(rootId, signature);
+    this.notify("session.jobs", { sessionId: rootId, jobs });
+  }
+
+  private toBridgeJobSummary(
+    view: HostJobView,
+    rootId: string,
+    canReadOutput: boolean,
+    canStopRegistry: boolean,
+  ): BridgeJobSummary | undefined {
+    if (!view || typeof view.id !== "string" || !view.id.trim()) return undefined;
+    if (!BRIDGE_JOB_STATUSES.has(view.status)) return undefined;
+    const owner = view.owner === undefined ? undefined : String(view.owner);
+    let ownerKind: BridgeJobSummary["ownerKind"];
+    let ownerSessionId: string | undefined;
+    let ownerLabel: string | undefined;
+    if (owner === undefined) {
+      ownerKind = "shared";
+    } else if (owner === rootId) {
+      ownerKind = "root";
+      ownerSessionId = rootId;
+    } else if (this.childrenByRoot.get(rootId)?.has(owner)) {
+      ownerKind = "subagent";
+      ownerSessionId = owner;
+      ownerLabel = this.childLabel(owner);
+    } else {
+      return undefined;
+    }
+    const id = view.id;
+    const kind = typeof view.kind === "string" && view.kind ? view.kind : "job";
+    const label = typeof view.label === "string" && view.label ? view.label : id;
+    const active = view.status === "running" || view.status === "stopping";
+    const startedAt =
+      typeof view.startedAt === "number" && Number.isFinite(view.startedAt)
+        ? view.startedAt
+        : 0;
+    const finishedAt =
+      typeof view.finishedAt === "number" && Number.isFinite(view.finishedAt)
+        ? view.finishedAt
+        : undefined;
+    const outputTotalBytes =
+      typeof view.output?.total === "number" &&
+      Number.isSafeInteger(view.output.total) &&
+      view.output.total >= 0
+        ? view.output.total
+        : 0;
+    const outputEarliestBytes =
+      typeof view.output?.earliest === "number" &&
+      Number.isSafeInteger(view.output.earliest) &&
+      view.output.earliest >= 0
+        ? view.output.earliest
+        : 0;
+    return {
+      id,
+      kind,
+      label,
+      status: view.status,
+      ownerKind,
+      ...(ownerSessionId !== undefined ? { ownerSessionId } : {}),
+      ...(ownerLabel !== undefined ? { ownerLabel } : {}),
+      ...(typeof view.progress === "string" && view.progress ? { progress: view.progress } : {}),
+      ...(typeof view.detail === "string" && view.detail ? { detail: view.detail } : {}),
+      startedAt,
+      ...(finishedAt !== undefined ? { finishedAt } : {}),
+      outputTotalBytes,
+      outputEarliestBytes,
+      canReadOutput,
+      canStop: canStopRegistry && active,
+    };
+  }
+
+  private findSessionJob(
+    rootId: string,
+    jobId: string,
+    jobsService: NonNullable<HostServices["jobs"]>,
+  ): BridgeJobSummary | undefined {
+    const canReadOutput = typeof jobsService.readAt === "function";
+    const canStopRegistry = typeof jobsService.kill === "function";
+    const callers = this.jobCallers(rootId);
+    if (typeof jobsService.get === "function") {
+      for (const caller of callers) {
+        try {
+          const view = jobsService.get(jobId, caller);
+          const mapped = this.toBridgeJobSummary(
+            view,
+            rootId,
+            canReadOutput,
+            canStopRegistry,
+          );
+          if (mapped) return mapped;
+        } catch (error) {
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            (error as { code?: unknown }).code === "JOB_NOT_FOUND"
+          ) {
+            return undefined;
+          }
+        }
+      }
+      return undefined;
+    }
+    if (typeof jobsService.list !== "function") return undefined;
+    for (const caller of callers) {
+      let rows: HostJobView[];
+      try {
+        rows = jobsService.list(caller);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(rows)) continue;
+      for (const view of rows) {
+        if (!view || view.id !== jobId) continue;
+        const mapped = this.toBridgeJobSummary(
+          view,
+          rootId,
+          canReadOutput,
+          canStopRegistry,
+        );
+        if (mapped) return mapped;
+      }
+    }
+    return undefined;
+  }
+
+  private collectSessionJobs(
+    rootId: string,
+  ): { supported: boolean; jobs: BridgeJobSummary[] } {
+    const jobsService = this.jobsService();
+    if (!jobsService || typeof jobsService.list !== "function") {
+      return { supported: false, jobs: [] };
+    }
+    const canReadOutput = typeof jobsService.readAt === "function";
+    const canStopRegistry = typeof jobsService.kill === "function";
+    const seen = new Map<string, BridgeJobSummary>();
+    for (const caller of this.jobCallers(rootId)) {
+      let rows: HostJobView[];
+      try {
+        rows = jobsService.list(caller);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(rows)) continue;
+      for (const view of rows) {
+        if (!view || typeof view.id !== "string" || seen.has(view.id)) continue;
+        const mapped = this.toBridgeJobSummary(view, rootId, canReadOutput, canStopRegistry);
+        if (mapped) seen.set(mapped.id, mapped);
+      }
+    }
+    const active: BridgeJobSummary[] = [];
+    const settled: BridgeJobSummary[] = [];
+    for (const job of seen.values()) {
+      if (job.status === "running" || job.status === "stopping") active.push(job);
+      else settled.push(job);
+    }
+    active.sort((left, right) => left.startedAt - right.startedAt || left.id.localeCompare(right.id));
+    settled.sort(
+      (left, right) =>
+        (right.finishedAt ?? right.startedAt) - (left.finishedAt ?? left.startedAt) ||
+        left.id.localeCompare(right.id),
+    );
+    return {
+      supported: true,
+      jobs: [...active, ...settled.slice(0, MAX_RETAINED_SETTLED_JOBS)],
+    };
+  }
+
+  private listSessionJobs(sessionId: string): { supported: boolean; jobs: BridgeJobSummary[] } {
+    const rootId = String(this.agent(sessionId).id);
+    return this.collectSessionJobs(rootId);
+  }
+
+  private boundOutputChunks(
+    rawChunks: readonly BridgeJobOutputChunk[],
+  ): { chunks: BridgeJobOutputChunk[]; trimmedHead: boolean } {
+    let remaining = MAX_BRIDGE_JOB_OUTPUT_BYTES;
+    const kept: BridgeJobOutputChunk[] = [];
+    let trimmedHead = false;
+    for (let index = rawChunks.length - 1; index >= 0; index -= 1) {
+      const chunk = rawChunks[index]!;
+      if (remaining <= 0) {
+        if (chunk.text.length > 0) trimmedHead = true;
+        continue;
+      }
+      const bytes = Buffer.from(chunk.text, "utf8");
+      if (bytes.length <= remaining) {
+        kept.push(chunk);
+        remaining -= bytes.length;
+        continue;
+      }
+      let start = bytes.length - remaining;
+      while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) {
+        start += 1;
+      }
+      kept.push({
+        ...chunk,
+        text: bytes.subarray(start).toString("utf8"),
+        gapBefore: true,
+      });
+      trimmedHead = true;
+      remaining = 0;
+    }
+    kept.reverse();
+    if (trimmedHead && kept.length > 0 && kept[0]!.gapBefore !== true) {
+      kept[0] = { ...kept[0]!, gapBefore: true };
+    }
+    return { chunks: kept, trimmedHead };
+  }
+
+  private readSessionJobOutput(
+    sessionId: string,
+    jobId: string,
+    fromByte: number,
+  ): BridgeJobOutputSlice {
+    const rootId = String(this.agent(sessionId).id);
+    const jobsService = this.jobsService();
+    if (!jobsService) {
+      return { job: null, chunks: [], nextByte: fromByte, lossy: false };
+    }
+    const found = this.findSessionJob(rootId, jobId, jobsService);
+    if (!found || typeof jobsService.readAt !== "function") {
+      return { job: found ?? null, chunks: [], nextByte: fromByte, lossy: false };
+    }
+    const caller = found.ownerSessionId;
+    let slice;
+    try {
+      slice = jobsService.readAt(jobId, fromByte, caller);
+    } catch {
+      return { job: null, chunks: [], nextByte: fromByte, lossy: false };
+    }
+    let latestJob: BridgeJobSummary | null = found;
+    if (typeof jobsService.get === "function") {
+      try {
+        const refreshed = jobsService.get(jobId, caller);
+        latestJob =
+          this.toBridgeJobSummary(
+            refreshed,
+            rootId,
+            true,
+            typeof jobsService.kill === "function",
+          ) ?? null;
+      } catch {
+        latestJob = null;
+      }
+    }
+    const rawChunks: BridgeJobOutputChunk[] = [];
+    for (const chunk of slice.chunks) {
+      const channel =
+        chunk.channel === "stdout" ||
+        chunk.channel === "stderr" ||
+        chunk.channel === "log"
+          ? chunk.channel
+          : undefined;
+      rawChunks.push({
+        at: chunk.at,
+        text: chunk.text,
+        ...(channel !== undefined ? { channel } : {}),
+        ...(chunk.gapBefore === true ? { gapBefore: true } : {}),
+      });
+    }
+    const bounded = this.boundOutputChunks(rawChunks);
+    return {
+      job: latestJob,
+      chunks: bounded.chunks,
+      nextByte: slice.next,
+      lossy: Boolean(slice.lossy) || bounded.trimmedHead,
+    };
+  }
+
+  private killSessionJob(
+    sessionId: string,
+    jobId: string,
+  ): { outcome: "requested" | "already-finished" | "not-found" } {
+    const rootId = String(this.agent(sessionId).id);
+    const jobsService = this.jobsService();
+    if (!jobsService || typeof jobsService.kill !== "function") {
+      return { outcome: "not-found" };
+    }
+    const found = this.findSessionJob(rootId, jobId, jobsService);
+    if (!found) return { outcome: "not-found" };
+    const outcome = jobsService.kill(
+      jobId,
+      found.ownerSessionId,
+      "cancelled by the user",
+    );
+    this.publishSessionJobs(rootId);
+    return { outcome };
   }
 
   private ask(
@@ -746,6 +1173,31 @@ export class BridgeService {
           ),
         };
         break;
+      case "session.jobs.list":
+        result = this.listSessionJobs(nonempty(params.sessionId, "sessionId"));
+        break;
+      case "session.jobs.output": {
+        const fromByte = params.fromByte === undefined ? 0 : params.fromByte;
+        if (
+          typeof fromByte !== "number" ||
+          !Number.isSafeInteger(fromByte) ||
+          fromByte < 0
+        ) {
+          throw new Error("fromByte must be a non-negative integer");
+        }
+        result = this.readSessionJobOutput(
+          nonempty(params.sessionId, "sessionId"),
+          nonempty(params.jobId, "jobId"),
+          fromByte,
+        );
+        break;
+      }
+      case "session.jobs.kill":
+        result = this.killSessionJob(
+          nonempty(params.sessionId, "sessionId"),
+          nonempty(params.jobId, "jobId"),
+        );
+        break;
       case "session.close":
         await this.close(nonempty(params.sessionId, "sessionId"));
         result = {};
@@ -1007,6 +1459,7 @@ export class BridgeService {
         this.roots.delete(id);
         this.tracked.delete(id);
         this.clearRootChildren(id);
+        this.clearRootJobs(id);
         this.preapproved.delete(id);
         this.lastUsage.delete(id);
         this.subagentRuns.clearRoot(id);
@@ -1082,6 +1535,10 @@ export class BridgeService {
         selection: modelRef,
         steerCorrelations: new Map(),
       });
+      const initialJobs = this.collectSessionJobs(id);
+      if (initialJobs.supported) {
+        this.lastJobsPayload.set(id, JSON.stringify(initialJobs.jobs));
+      }
       const events = await this.withEventImages(
         handle.agent.session.snapshotEvents(),
       );
@@ -1145,6 +1602,10 @@ export class BridgeService {
           parentSessionId,
           snapshot.inheritedEventCount,
         );
+        this.updateChildLabel(ref.childId, {
+          ...(meta.label ? { label: meta.label } : {}),
+          ...(meta.agentPreset ? { agentPreset: meta.agentPreset } : {}),
+        });
         const events = await this.withEventImages(ownEvents);
         subagents.push({
           sessionId: ref.childId,
@@ -1247,6 +1708,7 @@ export class BridgeService {
     const previous = this.closing.get(id);
     if (previous) return previous;
     const task = (async () => {
+      this.cancelJobsFlushTimer(id);
       await this.opening.get(id)?.catch(() => undefined);
       this.owned.get(id)?.steerCorrelations.clear();
       this.commandAborts.get(id)?.abort();
@@ -1258,6 +1720,7 @@ export class BridgeService {
       this.roots.delete(id);
       this.tracked.delete(id);
       this.clearRootChildren(id);
+      this.clearRootJobs(id);
       this.preapproved.delete(id);
       this.lastUsage.delete(id);
       this.subagentRuns.clearRoot(id);
@@ -1276,6 +1739,9 @@ export class BridgeService {
         [...this.owned.keys()].map((id) => this.close(id)),
       );
       this.subagentRuns.clearAll();
+      for (const timer of this.jobsFlushTimers.values()) clearTimeout(timer);
+      this.jobsFlushTimers.clear();
+      this.lastJobsPayload.clear();
       for (const dispose of this.subscriptions.splice(0)) dispose();
       if (results.some((result) => result.status === "rejected"))
         throw new Error("One or more DSH sessions failed to close");

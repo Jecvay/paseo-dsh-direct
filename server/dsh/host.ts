@@ -88,6 +88,56 @@ export interface HostSettings {
     expectedRevision: number,
   ): Promise<void>;
 }
+export type HostJobStatus =
+  | "running"
+  | "stopping"
+  | "completed"
+  | "killed"
+  | "failed";
+export interface HostJobView {
+  readonly id: string;
+  readonly kind?: string;
+  readonly label?: string;
+  readonly owner?: string;
+  readonly status: HostJobStatus;
+  readonly progress?: string;
+  readonly detail?: string;
+  readonly startedAt?: number;
+  readonly finishedAt?: number;
+  readonly output?: {
+    readonly total: number;
+    readonly earliest: number;
+    readonly spillPaths?: readonly string[];
+  };
+}
+export interface HostJobChunk {
+  readonly at: number;
+  readonly text: string;
+  readonly channel?: string;
+  readonly gapBefore?: true;
+}
+export interface HostJobOutputRead {
+  readonly chunks: readonly HostJobChunk[];
+  readonly next: number;
+  readonly lossy: boolean;
+}
+export type HostJobEvent =
+  | {
+      readonly type: "registered" | "progress" | "stopping" | "removed";
+      readonly job: HostJobView;
+    }
+  | {
+      readonly type: "settled";
+      readonly job: HostJobView;
+      readonly cause?: string;
+      readonly awaited?: boolean;
+    }
+  | {
+      readonly type: "output";
+      readonly id: string;
+      readonly owner?: string;
+      readonly total: number;
+    };
 export interface HostServices {
   settings?: HostSettings;
   configEditor?: {
@@ -223,13 +273,22 @@ export interface HostServices {
     >;
   };
   jobs?: {
-    list(
+    list(caller?: string): HostJobView[];
+    get?(id: string, caller?: string): HostJobView;
+    readAt?(id: string, from: number, caller?: string): HostJobOutputRead;
+    kill?(
+      id: string,
       caller?: string,
-    ): Array<{
-      id: string;
-      owner?: string;
-      status: "running" | "stopping" | "completed" | "killed" | "failed";
-    }>;
+      reason?: string,
+    ): "requested" | "already-finished";
+    events?: {
+      subscribe(
+        filter:
+          | { readonly owner: string }
+          | { readonly owners: "all" | "scope" },
+        listener: (event: HostJobEvent) => void,
+      ): () => void;
+    };
   };
   goals?: {
     get(
@@ -242,7 +301,13 @@ export interface HostServices {
       | undefined;
   };
   schedule?: {
-    list(request: { sessionId: string }): Promise<readonly unknown[]>;
+    catalog?(): Promise<readonly unknown[]>;
+    list?(request: {
+      sessionId?: string;
+      active?: boolean;
+      limit?: number;
+      offset?: number;
+    }): Promise<unknown>;
   };
   userQuestions: object | undefined;
   appReady: { onReady(listener: () => void): () => void } | undefined;

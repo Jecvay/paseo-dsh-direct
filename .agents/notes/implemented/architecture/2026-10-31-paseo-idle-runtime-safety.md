@@ -12,7 +12,7 @@ Paseo 0.14 默认在满足宿主条件且空闲一小时后释放可恢复运行
 
 `@getpaseo/plugin` 开发依赖和 `@getpaseo/client`、`@getpaseo/protocol` 可选 peer 依赖固定为 `0.17.3`（由 [提供方指标接入](2026-11-23-paseo-provider-metrics.md) 升级）。清单保留 `requirements.paseo: ">=0.11.0"`，新查询通过连接和会话能力协商启用，旧宿主过滤未知能力。此决定遵循 [最低版本规则](../process/2026-10-11-raise-version-floors-only-on-real-incompatibility.md)，并补充 [Direct 桥接](2026-09-23-pi-tui-direct-bridge.md) 的生命周期契约，不替代其通信路线。
 
-Provider 先检查持久会话已就绪，没有活动回合、分发、挂起交互或进行中的操作，再通过桥接的 `session.can_stop_runtime` 只读请求检查 DSH 内部工作。桥接关闭会退出整个 DSH 进程，因此检查该进程内全部 agent 的执行状态、inbox、活动目标和调度，以及全进程后台任务。原生子代理按 `subagent/start`、`subagent/end` 全局跟踪运行，覆盖本地 agent 表之外或无法归属会话的外部后端；完成通知送达父会话、子代理收尾完成后才解除保护。查询期间出现新活动时拒绝回收。
+Provider 先检查持久会话已就绪，没有活动回合、分发、挂起交互或进行中的操作，再通过桥接的 `session.can_stop_runtime` 只读请求检查 DSH 内部工作。桥接关闭会退出整个 DSH 进程，因此检查该进程内全部 agent 的执行状态、inbox、活动目标和调度，以及全进程后台任务：对每个活动 agent 分别调用 `jobs.list(agent.id)` 并补充检查 `jobs.list()`，覆盖主会话、子代理、自定义 profile 启动的其他 agent 以及无主任务；调度检查优先调用无分页的 `schedule.catalog()`（仅允许状态为 `paused`、`ended` 或 DSH 0.2.1 遗留的 `inactive` 且无 `executionActive` 的条目），缺少 `catalog()` 时回退兼容数组与分页对象两种格式的 `schedule.list()` 并校验分页偏移与数量一致性。原生子代理按 `subagent/start`、`subagent/end` 全局跟踪运行，覆盖本地 agent 表之外或无法归属会话的外部后端；完成通知送达父会话、子代理收尾完成后才解除保护。查询期间出现新活动时拒绝回收。
 
 安全判断需要的检查接口缺失或失败时，结果为 `canStop: false`；普通会话仍可使用。肯定回复只表示允许宿主继续判断，查询本身不取消任务、不释放资源。实际关闭继续使用会话持久化、桥接释放及启动期清理路径。请求和回复格式见 [服务端架构](../../../../docs/server-architecture.md#空闲运行时回收)。
 

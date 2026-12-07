@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { SETTINGS_SCREEN_ICON } from "./shared/settings.js";
+import { registerBackgroundJobsPills } from "./client/background-jobs-pill.js";
 import DshSettingsScreen from "./client/settings-screen.js";
 import {
   GoalCardView,
@@ -41,6 +42,7 @@ export default function contribute(client: PluginClientContext) {
       schema: goalCardSchema,
       Component: GoalCardView,
     }),
+    registerBackgroundJobsPills(client),
   ];
   return async () => {
     await Promise.all(cleanups.map((cleanup) => cleanup()));

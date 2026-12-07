@@ -48,6 +48,9 @@ const METHODS = new Set<keyof BridgeMethods>([
   "session.command",
   "session.cancel",
   "session.can_stop_runtime",
+  "session.jobs.list",
+  "session.jobs.output",
+  "session.jobs.kill",
   "interaction.respond",
 ]);
 

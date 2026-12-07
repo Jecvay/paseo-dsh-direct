@@ -43,6 +43,7 @@ import {
   type DshLaunch,
   type SessionLaunch,
 } from "./bridge-client.js";
+import type { SessionJobsObserver } from "./background-jobs.js";
 import type { DshConfigured } from "./dsh-config.js";
 import { detectDshVersion } from "./dsh-version.js";
 import { PLUGIN_VERSION } from "./plugin-version.js";
@@ -95,6 +96,8 @@ interface DshProviderOptions {
   detectDshVersion?: DetectVersion;
   /** Overrides for the streamed-update coalescer; tests inject a fake clock and short window. */
   streamCoalesce?: StreamCoalesceConfig;
+  /** Observes live session bridges and their DSH background jobs for plugin UI subscriptions. */
+  jobsObserver?: SessionJobsObserver;
 }
 
 /** A prompt or command RPC in flight; it owns any turn DSH starts before the RPC returns. */
@@ -229,6 +232,7 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
         options.detectDshVersion ?? detectDshVersion,
         providerLaunch?.env,
         options.streamCoalesce ?? {},
+        options.jobsObserver,
       );
     },
   };
@@ -278,6 +282,7 @@ function createConnection(
   detectVersion: DetectVersion,
   launchEnv: Readonly<Record<string, string>> | undefined,
   streamCoalesce: StreamCoalesceConfig = {},
+  jobsObserver?: SessionJobsObserver,
 ): ProviderConnection {
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, SessionState>();
@@ -320,7 +325,7 @@ function createConnection(
         if (closed) return;
         await dispatch(input, {
           discoveryBridge, createBridge, sessions, emit, capabilities, detectVersion, launchEnv,
-          openingBridges, closeBridge, isClosed: () => closed, streamCoalesce,
+          openingBridges, closeBridge, isClosed: () => closed, streamCoalesce, jobsObserver,
         });
       }).catch((error) => failInput(input, error, emit)).finally(() => {
         if (operationSession) operationSession.pendingOperations -= 1;
@@ -340,6 +345,7 @@ function createConnection(
       const bridges = new Set([discoveryBridge, ...openingBridges]);
       for (const session of sessions.values()) {
         session.closed = true;
+        jobsObserver?.onSessionClosed(session.paseoId);
         session.releaseBridgeListeners.forEach((release) => release());
         session.coalescer.dispose();
         bridges.add(session.bridge);
@@ -361,6 +367,7 @@ function createConnection(
 function listenToSessionBridge(
   session: SessionState,
   emit: (event: ProviderEvent) => void,
+  jobsObserver?: SessionJobsObserver,
 ): Array<() => void> {
   const isCurrentSession = (nativeId: string) =>
     !session.closed && nativeId === session.nativeId;
@@ -604,7 +611,11 @@ function listenToSessionBridge(
         permissionId: requestId,
       });
     }),
-    session.bridge.onFailure((error) => failSession(session, error, emit)),
+    session.bridge.on("session.jobs", ({ sessionId, jobs }) => {
+      if (!isCurrentSession(sessionId)) return;
+      jobsObserver?.onSessionJobs(session.paseoId, jobs);
+    }),
+    session.bridge.onFailure((error) => failSession(session, error, emit, jobsObserver)),
   ];
 }
 
@@ -612,9 +623,11 @@ function failSession(
   session: SessionState,
   error: Error,
   emit: (event: ProviderEvent) => void,
+  jobsObserver?: SessionJobsObserver,
 ): void {
   if (session.closed) return;
   session.closed = true;
+  jobsObserver?.onSessionClosed(session.paseoId);
   session.releaseBridgeListeners.forEach((release) => release());
   flushAndDisposeSessionCoalescer(session);
   for (const permissionId of session.pendingInteractions.keys()) {
@@ -672,6 +685,7 @@ interface DispatchState {
   closeBridge(bridge: DshBridge): Promise<void>;
   isClosed(): boolean;
   streamCoalesce: StreamCoalesceConfig;
+  jobsObserver?: SessionJobsObserver;
 }
 
 async function dispatch(input: ProviderInput, state: DispatchState): Promise<void> {
@@ -828,13 +842,25 @@ async function openSession(
       closed: false,
     };
     state.sessions.set(input.sessionId, session);
-    session.releaseBridgeListeners = listenToSessionBridge(session, state.emit);
+    session.releaseBridgeListeners = listenToSessionBridge(session, state.emit, state.jobsObserver);
+    const agentId = trimmedEnvValue(input.config.env?.PASEO_AGENT_ID);
+    const workspaceId = trimmedEnvValue(input.config.env?.PASEO_WORKSPACE_ID);
+    if (agentId && !session.closed) {
+      state.jobsObserver?.onSessionOpened({
+        runtimeId: session.paseoId,
+        agentId,
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
+        nativeSessionId: session.nativeId,
+        bridge,
+      });
+    }
     if (!nativeId && openSettings[PLAN_MODE_SETTING] === true && hasPlanCommand(session)) {
       await setPlanMode(session, true);
     }
   } catch (error) {
     if (session) {
       session.closed = true;
+      state.jobsObserver?.onSessionClosed(session.paseoId);
       session.releaseBridgeListeners.forEach((release) => release());
       session.coalescer.dispose();
       state.sessions.delete(input.sessionId);
@@ -843,7 +869,10 @@ async function openSession(
     throw error;
   } finally {
     state.openingBridges.delete(bridge);
-    if (state.isClosed()) await state.closeBridge(bridge);
+    if (state.isClosed()) {
+      if (session) state.jobsObserver?.onSessionClosed(session.paseoId);
+      await state.closeBridge(bridge);
+    }
   }
   if (state.isClosed()) return;
   state.emit({
@@ -1228,6 +1257,7 @@ async function closeSession(
   }
   session.pendingInteractions.clear();
   session.closed = true;
+  state.jobsObserver?.onSessionClosed(session.paseoId);
   session.releaseBridgeListeners.forEach((release) => release());
   flushAndDisposeSessionCoalescer(session);
   try {
@@ -1247,6 +1277,12 @@ async function closeSession(
     }
   }
   state.emit({ type: "request.completed", requestId: input.requestId });
+}
+
+function trimmedEnvValue(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 function ensureChildSession(
