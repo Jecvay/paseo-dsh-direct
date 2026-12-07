@@ -103,11 +103,7 @@ function AgentBackgroundJobPanel({
 
   // Drop a stored selection from an older runtime after the live roster identifies its own.
   useEffect(() => {
-    if (
-      storeSelection?.runtimeId &&
-      runtimeId &&
-      storeSelection.runtimeId !== runtimeId
-    ) {
+    if (storeSelection && runtimeId && storeSelection.runtimeId !== runtimeId) {
       selectedJobs.clear(agentId);
     }
   }, [agentId, runtimeId, selectedJobs, storeSelection?.runtimeId]);
@@ -165,7 +161,7 @@ function AgentBackgroundJobPanel({
   useEffect(() => {
     if (staleRuntime) return;
     if (applyParam && paramJobId) {
-      selectedJobs.select(agentId, paramJobId);
+      selectedJobs.select(agentId, paramJobId, runtimeId);
       persistTabState(paramJobId, revision);
       return;
     }
@@ -195,7 +191,7 @@ function AgentBackgroundJobPanel({
   ]);
 
   const selectJobInTab = (jobId: string): void => {
-    selectedJobs.select(agentId, jobId);
+    selectedJobs.select(agentId, jobId, runtimeId);
     persistTabState(
       jobId,
       paramJobId !== undefined ? revision : tabState.appliedRevision,

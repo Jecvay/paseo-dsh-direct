@@ -110,7 +110,8 @@ test("SelectedJobStore isolates per-agent state, ignores no-ops, and handles dup
   store.select("agent-rt", "bash-2", "rt-1");
   assert.equal(fenceStoreJobForRuntime(store.getSelection("agent-rt"), "rt-1"), "bash-2");
   assert.equal(fenceStoreJobForRuntime(store.getSelection("agent-rt"), "rt-2"), undefined);
-  assert.equal(fenceStoreJobForRuntime({ jobId: "legacy" }, "rt-2"), "legacy");
+  assert.equal(fenceStoreJobForRuntime({ jobId: "untagged" }, "rt-2"), undefined);
+  assert.equal(fenceStoreJobForRuntime({ jobId: "untagged" }, undefined), "untagged");
   assert.equal(fenceStoreJobForRuntime(undefined, "rt-1"), undefined);
 
   // Re-selecting the same jobId is a no-op with no redundant notification.

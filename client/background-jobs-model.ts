@@ -112,10 +112,8 @@ export function fenceStoreJobForRuntime(
 ): string | undefined {
   if (!selection) return undefined;
   const liveRuntime = trimNonEmpty(runtimeId);
-  if (selection.runtimeId && liveRuntime && selection.runtimeId !== liveRuntime) {
-    return undefined;
-  }
-  return selection.jobId;
+  if (!liveRuntime) return selection.jobId;
+  return selection.runtimeId === liveRuntime ? selection.jobId : undefined;
 }
 
 export interface PersistedJobTabState {
