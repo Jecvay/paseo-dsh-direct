@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1060" viewBox="0 0 1600 1060" role="img" aria-labelledby="title desc">
   <title id="title">Issue 113 修改图解：后台任务日志可以常驻在对话旁边</title>
-  <desc id="desc">上半部分是原来的问题：Jobs 临时弹层遮挡对话、切换焦点就收起，而且 Paseo 0.16 到 0.20 的面板打开能力分三档，不能用一个调用硬开。中间是修复路径：弹层新增 Panel 入口，按 Paseo 各版本的能力选择并排分屏、参数重试或右侧 Explorer 栏，打开后台任务常驻面板；面板里可以全高查看 32 KiB 滚动日志、切换多个任务并直接停止，选中任务连同当前会话代次写入面板状态，刷新或会话重启后不会误选同名任务。打开失败时弹层保留并显示提示，不改动上一次选中任务。底部是验证情况：类型检查、373 项测试、文档与打包检查通过，贡献者用 Paseo 0.16 与 0.20 浏览器实测了 Explorer 与并排分屏；真实桌面安装包、手机真机与 0.19 分屏尚未验证。</desc>
+  <desc id="desc">上半部分是原来的问题：Jobs 临时弹层遮挡对话、切换焦点就收起，而且 Paseo 0.16 到 0.20 的面板打开能力分三档，不能用一个调用硬开。中间是修复路径：弹层新增 Panel 入口，按 Paseo 各版本的能力选择并排分屏、参数重试或右侧 Explorer 栏，打开后台任务常驻面板；面板里可以全高查看 32 KiB 滚动日志、切换多个任务并直接停止，选中任务连同当前会话代次写入面板状态，刷新或会话重启后不会误选同名任务。打开失败时弹层保留并显示提示，不改动上一次选中任务。底部是验证情况：类型检查、374 项测试、文档与打包检查通过，贡献者用 Paseo 0.16 与 0.20 浏览器实测了 Explorer 与并排分屏；真实桌面安装包、手机真机与 0.19 分屏尚未验证。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536277"/></marker>
     <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
@@ -100,7 +100,7 @@
   <text class="section" x="75" y="892">验证情况</text>
   <rect x="75" y="908" width="700" height="100" rx="14" fill="#e8f5ef" stroke="#226c59" stroke-width="2"/>
   <text class="node" x="425" y="938">已核对</text>
-  <text class="small left" x="95" y="964">类型检查 · 373 项测试 · 文档检查 · 打包检查通过</text>
+  <text class="small left" x="95" y="964">类型检查 · 374 项测试 · 文档检查 · 打包检查通过</text>
   <text class="small left" x="95" y="988">贡献者实测 0.16 / 0.20：两种布局都能打开并停止任务</text>
   <rect x="795" y="908" width="725" height="100" rx="14" fill="#fff8e6" stroke="#b8862f" stroke-width="3"/>
   <text class="node" x="1157" y="938">尚未验证</text>
