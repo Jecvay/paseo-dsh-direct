@@ -277,7 +277,7 @@ var SubagentRunTracker = class {
 async function canStopSessionRuntime(input) {
   let disposeScheduleObserver;
   try {
-    if (input.hasBridgeActivity() || input.hasActiveSubagentRuns()) return false;
+    if (input.hasBridgeActivity() || input.hasActiveSubagentRuns() || input.hasActiveJobs?.()) return false;
     const root = input.rootAgent;
     if (!root || String(root.id) !== input.sessionId) return false;
     const agents = input.ctx.get("agents");
@@ -305,7 +305,7 @@ async function canStopSessionRuntime(input) {
     }
     if (!await areAgentsQuiescent(liveAgents)) return false;
     const currentAgents = readAgents();
-    if (scheduleChanged || input.hasBridgeActivity() || input.hasActiveSubagentRuns() || currentAgents.length !== liveAgents.length || currentAgents.some((agent) => !liveAgents.includes(agent))) {
+    if (scheduleChanged || input.hasBridgeActivity() || input.hasActiveSubagentRuns() || input.hasActiveJobs?.() || currentAgents.length !== liveAgents.length || currentAgents.some((agent) => !liveAgents.includes(agent))) {
       return false;
     }
     for (const agent of liveAgents) {
@@ -345,27 +345,6 @@ function isInactiveScheduleEntry(entry) {
   }
   return entry.status === "paused" || entry.status === "ended" || entry.status === "inactive";
 }
-function isSchedulePage(value) {
-  if (!isRecord(value)) return false;
-  if (!Array.isArray(value.items) || typeof value.total !== "number" || !Number.isSafeInteger(value.total) || value.total < 0) {
-    return false;
-  }
-  if (value.offset !== void 0 && (typeof value.offset !== "number" || !Number.isSafeInteger(value.offset) || value.offset < 0)) {
-    return false;
-  }
-  if (value.shown !== void 0 && (typeof value.shown !== "number" || !Number.isSafeInteger(value.shown) || value.shown !== value.items.length)) {
-    return false;
-  }
-  return true;
-}
-function isValidSchedulePageWindow(page, expectedOffset, expectedTotal, requireOffset) {
-  if (page.total !== expectedTotal) return false;
-  if (requireOffset && page.offset === void 0) return false;
-  if (page.offset !== void 0 && page.offset !== expectedOffset) return false;
-  if (expectedOffset + page.items.length > expectedTotal) return false;
-  return true;
-}
-var SCHEDULE_PAGE_LIMIT = 500;
 async function hasActiveSchedules(schedule, liveAgents) {
   if (typeof schedule.catalog === "function") {
     const entries = await schedule.catalog();
@@ -373,30 +352,9 @@ async function hasActiveSchedules(schedule, liveAgents) {
     return entries.some((entry) => !isInactiveScheduleEntry(entry));
   }
   if (typeof schedule.list !== "function") return true;
-  const first = await schedule.list({ sessionId: String(liveAgents[0].id) });
-  if (Array.isArray(first)) {
-    if (first.length > 0) return true;
-    for (const agent of liveAgents.slice(1)) {
-      const active = await schedule.list({ sessionId: String(agent.id) });
-      if (!Array.isArray(active) || active.length > 0) return true;
-    }
-    return false;
-  }
-  if (!isSchedulePage(first)) return true;
-  const needsMorePages = first.items.length < first.total;
-  if (!isValidSchedulePageWindow(first, 0, first.total, needsMorePages)) {
-    return true;
-  }
-  if (first.items.length === 0 && first.total > 0) return true;
-  if (first.items.some((entry) => !isInactiveScheduleEntry(entry))) return true;
-  let offset = first.items.length;
-  while (offset < first.total) {
-    const page = await schedule.list({ offset, limit: SCHEDULE_PAGE_LIMIT });
-    if (!isSchedulePage(page) || !isValidSchedulePageWindow(page, offset, first.total, true) || page.items.length === 0) {
-      return true;
-    }
-    if (page.items.some((entry) => !isInactiveScheduleEntry(entry))) return true;
-    offset += page.items.length;
+  for (const agent of liveAgents) {
+    const active = await schedule.list({ sessionId: String(agent.id) });
+    if (!Array.isArray(active) || active.length > 0) return true;
   }
   return false;
 }
@@ -808,7 +766,13 @@ var BridgeService = class {
       this.subscriptions.push(
         jobsService.events.subscribe({ owners: "all" }, (event) => {
           if (event.type === "output" || !event.job) return;
+          const id = String(event.job.id);
           const owner = event.job.owner === void 0 ? void 0 : String(event.job.owner);
+          if (event.type === "settled" || event.type === "removed") {
+            this.activeJobIds.delete(id);
+          } else {
+            this.activeJobIds.set(id, owner);
+          }
           if (owner === void 0) {
             for (const rootId2 of this.roots) this.scheduleJobsRefresh(rootId2);
             return;
@@ -836,6 +800,8 @@ var BridgeService = class {
   lastUsage = /* @__PURE__ */ new Map();
   /** Last background-jobs payload sent per root session, so unchanged rosters stay quiet. */
   lastJobsPayload = /* @__PURE__ */ new Map();
+  /** Live jobs by id from the process-wide event stream, including detached or unowned owners. */
+  activeJobIds = /* @__PURE__ */ new Map();
   jobsFlushTimers = /* @__PURE__ */ new Map();
   /** Folded titles per session id, so repeated import listings stay cheap. */
   titles = /* @__PURE__ */ new Map();
@@ -1035,6 +1001,27 @@ var BridgeService = class {
       canStop: canStopRegistry && active
     };
   }
+  listJobViews(rootId, jobsService) {
+    if (typeof jobsService.list !== "function") return [];
+    const canReadOutput = typeof jobsService.readAt === "function";
+    const canStopRegistry = typeof jobsService.kill === "function";
+    const seen = /* @__PURE__ */ new Map();
+    for (const caller of this.jobCallers(rootId)) {
+      let rows;
+      try {
+        rows = jobsService.list(caller);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(rows)) continue;
+      for (const view of rows) {
+        if (!view || typeof view.id !== "string" || seen.has(view.id)) continue;
+        const mapped = this.toBridgeJobSummary(view, rootId, canReadOutput, canStopRegistry);
+        if (mapped) seen.set(mapped.id, mapped);
+      }
+    }
+    return [...seen.values()];
+  }
   findSessionJob(rootId, jobId, jobsService) {
     const canReadOutput = typeof jobsService.readAt === "function";
     const canStopRegistry = typeof jobsService.kill === "function";
@@ -1058,53 +1045,17 @@ var BridgeService = class {
       }
       return void 0;
     }
-    if (typeof jobsService.list !== "function") return void 0;
-    for (const caller of callers) {
-      let rows;
-      try {
-        rows = jobsService.list(caller);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(rows)) continue;
-      for (const view of rows) {
-        if (!view || view.id !== jobId) continue;
-        const mapped = this.toBridgeJobSummary(
-          view,
-          rootId,
-          canReadOutput,
-          canStopRegistry
-        );
-        if (mapped) return mapped;
-      }
-    }
-    return void 0;
+    return this.listJobViews(rootId, jobsService).find((job) => job.id === jobId);
   }
   collectSessionJobs(rootId) {
     const jobsService = this.jobsService();
     if (!jobsService || typeof jobsService.list !== "function") {
       return { supported: false, jobs: [] };
     }
-    const canReadOutput = typeof jobsService.readAt === "function";
-    const canStopRegistry = typeof jobsService.kill === "function";
-    const seen = /* @__PURE__ */ new Map();
-    for (const caller of this.jobCallers(rootId)) {
-      let rows;
-      try {
-        rows = jobsService.list(caller);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(rows)) continue;
-      for (const view of rows) {
-        if (!view || typeof view.id !== "string" || seen.has(view.id)) continue;
-        const mapped = this.toBridgeJobSummary(view, rootId, canReadOutput, canStopRegistry);
-        if (mapped) seen.set(mapped.id, mapped);
-      }
-    }
+    const all = this.listJobViews(rootId, jobsService);
     const active = [];
     const settled = [];
-    for (const job of seen.values()) {
+    for (const job of all) {
       if (job.status === "running" || job.status === "stopping") active.push(job);
       else settled.push(job);
     }
@@ -1119,7 +1070,11 @@ var BridgeService = class {
   }
   listSessionJobs(sessionId) {
     const rootId = String(this.agent(sessionId).id);
-    return this.collectSessionJobs(rootId);
+    const result = this.collectSessionJobs(rootId);
+    if (result.supported && !this.lastJobsPayload.has(rootId)) {
+      this.lastJobsPayload.set(rootId, JSON.stringify(result.jobs));
+    }
+    return result;
   }
   boundOutputChunks(rawChunks) {
     let remaining = MAX_BRIDGE_JOB_OUTPUT_BYTES;
@@ -1170,7 +1125,7 @@ var BridgeService = class {
     try {
       slice = jobsService.readAt(jobId, fromByte, caller);
     } catch {
-      return { job: null, chunks: [], nextByte: fromByte, lossy: false };
+      return { job: found, chunks: [], nextByte: fromByte, lossy: false };
     }
     let latestJob = found;
     if (typeof jobsService.get === "function") {
@@ -1181,9 +1136,9 @@ var BridgeService = class {
           rootId,
           true,
           typeof jobsService.kill === "function"
-        ) ?? null;
+        ) ?? found;
       } catch {
-        latestJob = null;
+        latestJob = found;
       }
     }
     const rawChunks = [];
@@ -1746,10 +1701,6 @@ var BridgeService = class {
         selection: modelRef,
         steerCorrelations: /* @__PURE__ */ new Map()
       });
-      const initialJobs = this.collectSessionJobs(id);
-      if (initialJobs.supported) {
-        this.lastJobsPayload.set(id, JSON.stringify(initialJobs.jobs));
-      }
       const events = await this.withEventImages(
         handle.agent.session.snapshotEvents()
       );
@@ -1869,7 +1820,8 @@ var BridgeService = class {
       hasBridgeActivity: () => this.stopping || this.opening.has(sessionId) || this.closing.has(sessionId) || this.commandAborts.has(sessionId) || [...this.interactions.values()].some(
         (pending) => pending.request.sessionId === sessionId
       ),
-      hasActiveSubagentRuns: () => this.subagentRuns.hasActiveRuns()
+      hasActiveSubagentRuns: () => this.subagentRuns.hasActiveRuns(),
+      hasActiveJobs: () => this.activeJobIds.size > 0
     });
   }
   /**
@@ -1920,6 +1872,7 @@ var BridgeService = class {
       for (const timer of this.jobsFlushTimers.values()) clearTimeout(timer);
       this.jobsFlushTimers.clear();
       this.lastJobsPayload.clear();
+      this.activeJobIds.clear();
       for (const dispose of this.subscriptions.splice(0)) dispose();
       if (results.some((result) => result.status === "rejected"))
         throw new Error("One or more DSH sessions failed to close");

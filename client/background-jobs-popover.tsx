@@ -211,7 +211,8 @@ function JobRow({
       : "";
   const attribution = ownerTag(job);
   const note = active ? job.progress : job.detail;
-  const stopDisabled = stopping || job.status === "stopping" || rosterClosed;
+  const stopPending = stopping || job.status === "stopping";
+  const stopDisabled = stopPending || rosterClosed;
   const badgeStyle = statusBadgeColors(job.status, theme);
 
   return (
@@ -352,7 +353,7 @@ function JobRow({
                   color: theme.colors.statusDanger,
                 }}
               >
-                {stopDisabled ? "Stopping…" : "Stop"}
+                {stopPending ? "Stopping…" : "Stop"}
               </Text>
             </Pressable>
           ) : null}
@@ -527,6 +528,98 @@ function AgentBackgroundJobsPopover({
     );
   };
 
+  const mutedTextStyle = { fontSize: 13, color: theme.colors.foregroundMuted } as const;
+  const renderBody = () => {
+    if (subscription.status === "error") {
+      return (
+        <View
+          style={{
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            borderRadius: 8,
+            backgroundColor: theme.colors.surface1,
+            padding: 10,
+          }}
+        >
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: "600",
+              color: theme.colors.statusDanger,
+            }}
+          >
+            Could not load jobs
+          </Text>
+          <Text
+            style={{
+              fontSize: 12,
+              color: theme.colors.foregroundMuted,
+              marginTop: 4,
+            }}
+          >
+            {subscription.error.message}
+          </Text>
+        </View>
+      );
+    }
+    if (roster === null) {
+      return (
+        <Text style={mutedTextStyle}>
+          {subscription.status === "closed"
+            ? "Job stream is unavailable."
+            : "Loading jobs…"}
+        </Text>
+      );
+    }
+    if (roster.state === "inactive") {
+      return (
+        <Text style={mutedTextStyle}>No active DSH session for this agent.</Text>
+      );
+    }
+    if (!roster.supported) {
+      return (
+        <Text style={mutedTextStyle}>
+          Background job inspection is unavailable in this DSH profile.
+        </Text>
+      );
+    }
+    if (jobs.length === 0) {
+      return <Text style={mutedTextStyle}>No active jobs</Text>;
+    }
+    return (
+      <>
+        {rosterClosed ? (
+          <Text
+            style={{
+              fontSize: 12,
+              color: theme.colors.statusWarning,
+              marginBottom: 8,
+            }}
+          >
+            Job stream closed. Reopen to refresh.
+          </Text>
+        ) : null}
+        {activeJobs.map(renderJobRow)}
+        {recentJobs.length > 0 ? (
+          <>
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: "600",
+                color: theme.colors.foregroundMuted,
+                marginTop: activeJobs.length > 0 ? 4 : 0,
+                marginBottom: 6,
+              }}
+            >
+              Recent
+            </Text>
+            {recentJobs.map(renderJobRow)}
+          </>
+        ) : null}
+      </>
+    );
+  };
+
   return (
     <View
       style={{
@@ -568,85 +661,7 @@ function AgentBackgroundJobsPopover({
         style={{ maxHeight: layout.compact ? 360 : 320 }}
         nestedScrollEnabled
       >
-        {subscription.status === "error" ? (
-          <View
-            style={{
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              borderRadius: 8,
-              backgroundColor: theme.colors.surface1,
-              padding: 10,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 13,
-                fontWeight: "600",
-                color: theme.colors.statusDanger,
-              }}
-            >
-              Could not load jobs
-            </Text>
-            <Text
-              style={{
-                fontSize: 12,
-                color: theme.colors.foregroundMuted,
-                marginTop: 4,
-              }}
-            >
-              {subscription.error.message}
-            </Text>
-          </View>
-        ) : roster === null ? (
-          <Text style={{ fontSize: 13, color: theme.colors.foregroundMuted }}>
-            {subscription.status === "closed"
-              ? "Job stream is unavailable."
-              : "Loading jobs…"}
-          </Text>
-        ) : roster.state === "inactive" ? (
-          <Text style={{ fontSize: 13, color: theme.colors.foregroundMuted }}>
-            No active DSH session for this agent.
-          </Text>
-        ) : !roster.supported ? (
-          <Text style={{ fontSize: 13, color: theme.colors.foregroundMuted }}>
-            Background job inspection is unavailable in this DSH profile.
-          </Text>
-        ) : jobs.length === 0 ? (
-          <Text style={{ fontSize: 13, color: theme.colors.foregroundMuted }}>
-            No active jobs
-          </Text>
-        ) : (
-          <>
-            {rosterClosed ? (
-              <Text
-                style={{
-                  fontSize: 12,
-                  color: theme.colors.statusWarning,
-                  marginBottom: 8,
-                }}
-              >
-                Job stream closed. Reopen to refresh.
-              </Text>
-            ) : null}
-            {activeJobs.map(renderJobRow)}
-            {recentJobs.length > 0 ? (
-              <>
-                <Text
-                  style={{
-                    fontSize: 11,
-                    fontWeight: "600",
-                    color: theme.colors.foregroundMuted,
-                    marginTop: activeJobs.length > 0 ? 4 : 0,
-                    marginBottom: 6,
-                  }}
-                >
-                  Recent
-                </Text>
-                {recentJobs.map(renderJobRow)}
-              </>
-            ) : null}
-          </>
-        )}
+        {renderBody()}
       </ScrollView>
     </View>
   );
@@ -655,7 +670,7 @@ function AgentBackgroundJobsPopover({
 /**
  * Creates a stable popover component bound to one pill controller.
  * Keeping the component identity fixed lets `addComposerPill.update` refresh labels
- * without triggering Paseo 0.16–0.19's popover auto-close behavior.
+ * without re-registering the pill and triggering the host's popover auto-close.
  */
 export function createBackgroundJobsPopover(lifecycle: JobsPopoverLifecycle) {
   return function BackgroundJobsPopover(props: PluginButtonContentProps) {

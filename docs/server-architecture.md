@@ -137,7 +137,7 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 
 `shared/background-jobs.ts` 定义 `dsh.jobs.summaries`、`dsh.jobs.agent`、`dsh.jobs.output` 三个插件订阅与 `dsh.jobs.stop` RPC；订阅契约不依赖模块加载期调用 `@getpaseo/plugin` 的运行时 `defineSubscription`，`index.server.ts` 仅在宿主导出 `defineSubscription` 时注册订阅处理器，使 Paseo 0.11 至 0.15 可正常加载插件。
 
-`server/provider.ts` 在 `session.open` 阶段从宿主传入的 `config.env` 读取 `PASEO_AGENT_ID` 与可选的 `PASEO_WORKSPACE_ID`，以本次打开分配的 `session.paseoId` 作为 `runtimeId` 向 `server/background-jobs.ts` 的 `BackgroundJobsHub` 登记会话桥接，并在打开失败、会话关闭、桥接故障与连接关闭四条退出路径上按 `runtimeId` 精确注销（不会误删重开后的新代次）。输出订阅与停止请求都携带 `(agentId, runtimeId, jobId)` 围栏，且直接访问当前活动桥接而不排入 `session.lane`，既防止旧弹层的迟到停止命中重载后的新桥接，也能在模型回合运行期间立即停止任务。输出预览仅在前端展开某行时按 250 ms 间隔与 `session.jobs` 事件唤醒拉取 `session.jobs.output`，在服务端裁剪并保持最新的 32 KB 文本快照；无展开行时不产生额外轮询。
+`server/provider.ts` 在 `session.open` 阶段从宿主传入的 `config.env` 读取 `PASEO_AGENT_ID` 与可选的 `PASEO_WORKSPACE_ID`，以本次打开分配的 `session.paseoId` 作为 `runtimeId` 向 `server/background-jobs.ts` 的 `BackgroundJobsHub` 登记会话桥接，并在打开失败、会话关闭、桥接故障与连接关闭四条退出路径上按 `runtimeId` 精确注销（不会误删重开后的新代次）。输出订阅与停止请求都携带 `(agentId, runtimeId, jobId)` 围栏，且直接访问当前活动桥接而不排入 `session.lane`，既防止旧弹层的迟到停止命中重载后的新桥接，也能在模型回合运行期间立即停止任务。输出预览仅在前端展开某行时按 250 ms 间隔与 `session.jobs` 事件唤醒拉取 `session.jobs.output`，在服务端裁剪并保持最新的 32 KiB 文本快照；无展开行时不产生额外轮询。
 
 ## Paseo 呈现契约
 
@@ -179,7 +179,7 @@ Paseo 的 Import session 入口查询 DSH 原生历史。Provider 持久化数�
 
 Provider 在连接和会话层协商 `session.can_stop_runtime`。Paseo 0.14 在满足宿主条件且空闲一小时后可以释放可恢复运行时；旧宿主不协商此能力，不发送安全查询。查询只判断能否释放，实际关闭仍由宿主发起。
 
-Provider 先确认会话已就绪、开启持久化且没有活动回合、分发、交互或进行中的操作，再请求桥接检查 DSH 内部工作。关闭桥接会退出整个 DSH 进程，因此 `server/dsh/runtime-safety.ts` 检查该进程内全部 agent 的执行状态、inbox、活动目标及已注册调度，并对每个活动 agent 分别调用 `jobs.list(agent.id)`（补充检查 `jobs.list()`）覆盖主会话、子代理、自定义 profile 自行启动的工作以及无主任务。调度检查优先调用无分页的 `schedule.catalog()`（仅允许 `paused` 或 `ended` 且无 `executionActive` 的条目），缺少 `catalog()` 时回退兼容数组与分页对象两种格式的 `schedule.list()`。`subagent/start` 到 `subagent/end` 之间的全部原生子代理运行也阻止回收，包括不在本地 agent 表里或无法归属会话的外部后端。子代理完成通知送达父会话、收尾结束后才解除该项保护。
+Provider 先确认会话已就绪、开启持久化且没有活动回合、分发、交互或进行中的操作，再请求桥接检查 DSH 内部工作。关闭桥接会退出整个 DSH 进程，因此 `server/dsh/runtime-safety.ts` 检查该进程内全部 agent 的执行状态、inbox、活动目标及已注册调度，并对每个活动 agent 分别调用 `jobs.list(agent.id)`（补充检查 `jobs.list()`）覆盖主会话、子代理、自定义 profile 自行启动的工作以及无主任务；桥接还按全进程 `jobs.events` 维护尚未结算的任务集合，覆盖 agent 已注销但任务仍在收尾的窗口。调度检查优先调用无分页的 `schedule.catalog()`（仅允许 `paused`、`ended` 或 DSH 0.2.1 遗留的 `inactive`，且 `executionActive` 不为 `true` 的条目）；缺少 `catalog()` 时只接受旧版 `schedule.list()` 的数组返回，其他返回形状无法确认，一律按有活动调度处理。`subagent/start` 到 `subagent/end` 之间的全部原生子代理运行也阻止回收，包括不在本地 agent 表里或无法归属会话的外部后端。子代理完成通知送达父会话、收尾结束后才解除该项保护。
 
 桥接的必需检查接口（如 `agents.list`、`jobs.list` 与 agent inbox）缺失、读取失败或仍有工作时返回 `canStop: false`，不影响普通会话。Provider 在查询结束后重新核对会话及活动状态；查询期间出现新活动时不放行。超时、无效响应与查询失败均不能作为安全停止的依据。成功仅回复同名事件及原请求和会话标识，不另发 `request.completed`。
 

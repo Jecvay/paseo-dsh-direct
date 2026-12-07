@@ -5,16 +5,14 @@ import {
 } from "../shared/background-jobs.js";
 
 export interface PillButtonRegistration {
-  update(patch: { title?: string; label?: string; visible?: boolean }): void;
+  update(patch: { label: string; visible: boolean }): void;
   remove(): void;
 }
 
 export interface PillHostAdapter {
   addPill(input: {
-    id: string;
     workspaceId: string;
     agentId: string;
-    title: string;
     label: string;
     visible: boolean;
   }): PillButtonRegistration;
@@ -92,7 +90,7 @@ export interface BackgroundJobsPillController {
 /**
  * Coordinates imperative composer pills across agents:
  * - Registers once per `(workspaceId, agentId)` and only patches `title`, `label`, `visible`
- *   so Paseo 0.16–0.19 never closes an open popover on count updates.
+ *   so a count update never re-registers (and closes) an open popover.
  * - Keeps the pill visible while the user has its popover open after the last job finishes,
  *   then hides it when the popover unmounts.
  */
@@ -136,11 +134,7 @@ export function createBackgroundJobsPillController(
         if (existing.label === label && existing.visible === visible) return;
         existing.label = label;
         existing.visible = visible;
-        existing.registration.update({
-          title: "Jobs",
-          label,
-          visible,
-        });
+        existing.registration.update({ label, visible });
         return;
       }
     }
@@ -167,14 +161,7 @@ export function createBackgroundJobsPillController(
       return;
     }
 
-    const registration = host.addPill({
-      id: "dsh-jobs",
-      workspaceId,
-      agentId,
-      title: "Jobs",
-      label,
-      visible,
-    });
+    const registration = host.addPill({ workspaceId, agentId, label, visible });
     pills.set(agentId, {
       workspaceId,
       registration,

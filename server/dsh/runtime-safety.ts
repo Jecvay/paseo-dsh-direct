@@ -105,6 +105,8 @@ export interface RuntimeSafetyInput {
   rootAgent: HostAgent | undefined;
   hasBridgeActivity: () => boolean;
   hasActiveSubagentRuns: () => boolean;
+  /** Process-wide live jobs seen by the bridge event stream, including detached owners. */
+  hasActiveJobs?: () => boolean;
 }
 
 /**
@@ -119,7 +121,11 @@ export async function canStopSessionRuntime(
 ): Promise<boolean> {
   let disposeScheduleObserver: (() => void) | undefined;
   try {
-    if (input.hasBridgeActivity() || input.hasActiveSubagentRuns()) return false;
+    if (
+      input.hasBridgeActivity() ||
+      input.hasActiveSubagentRuns() ||
+      input.hasActiveJobs?.()
+    ) return false;
     const root = input.rootAgent;
     if (!root || String(root.id) !== input.sessionId) return false;
     const agents = input.ctx.get("agents");
@@ -167,6 +173,7 @@ export async function canStopSessionRuntime(
       scheduleChanged ||
       input.hasBridgeActivity() ||
       input.hasActiveSubagentRuns() ||
+      input.hasActiveJobs?.() ||
       currentAgents.length !== liveAgents.length ||
       currentAgents.some((agent) => !liveAgents.includes(agent))
     ) {
@@ -225,57 +232,6 @@ function isInactiveScheduleEntry(entry: unknown): boolean {
   );
 }
 
-interface SchedulePage {
-  items: readonly unknown[];
-  total: number;
-  offset?: number;
-  shown?: number;
-}
-
-function isSchedulePage(value: unknown): value is SchedulePage {
-  if (!isRecord(value)) return false;
-  if (
-    !Array.isArray(value.items) ||
-    typeof value.total !== "number" ||
-    !Number.isSafeInteger(value.total) ||
-    value.total < 0
-  ) {
-    return false;
-  }
-  if (
-    value.offset !== undefined &&
-    (typeof value.offset !== "number" ||
-      !Number.isSafeInteger(value.offset) ||
-      value.offset < 0)
-  ) {
-    return false;
-  }
-  if (
-    value.shown !== undefined &&
-    (typeof value.shown !== "number" ||
-      !Number.isSafeInteger(value.shown) ||
-      value.shown !== value.items.length)
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function isValidSchedulePageWindow(
-  page: SchedulePage,
-  expectedOffset: number,
-  expectedTotal: number,
-  requireOffset: boolean,
-): boolean {
-  if (page.total !== expectedTotal) return false;
-  if (requireOffset && page.offset === undefined) return false;
-  if (page.offset !== undefined && page.offset !== expectedOffset) return false;
-  if (expectedOffset + page.items.length > expectedTotal) return false;
-  return true;
-}
-
-const SCHEDULE_PAGE_LIMIT = 500;
-
 async function hasActiveSchedules(
   schedule: NonNullable<HostServices["schedule"]>,
   liveAgents: readonly HostAgent[],
@@ -286,34 +242,11 @@ async function hasActiveSchedules(
     return entries.some((entry) => !isInactiveScheduleEntry(entry));
   }
   if (typeof schedule.list !== "function") return true;
-  const first = await schedule.list({ sessionId: String(liveAgents[0]!.id) });
-  if (Array.isArray(first)) {
-    if (first.length > 0) return true;
-    for (const agent of liveAgents.slice(1)) {
-      const active = await schedule.list({ sessionId: String(agent.id) });
-      if (!Array.isArray(active) || active.length > 0) return true;
-    }
-    return false;
-  }
-  if (!isSchedulePage(first)) return true;
-  const needsMorePages = first.items.length < first.total;
-  if (!isValidSchedulePageWindow(first, 0, first.total, needsMorePages)) {
-    return true;
-  }
-  if (first.items.length === 0 && first.total > 0) return true;
-  if (first.items.some((entry) => !isInactiveScheduleEntry(entry))) return true;
-  let offset = first.items.length;
-  while (offset < first.total) {
-    const page = await schedule.list({ offset, limit: SCHEDULE_PAGE_LIMIT });
-    if (
-      !isSchedulePage(page) ||
-      !isValidSchedulePageWindow(page, offset, first.total, true) ||
-      page.items.length === 0
-    ) {
-      return true;
-    }
-    if (page.items.some((entry) => !isInactiveScheduleEntry(entry))) return true;
-    offset += page.items.length;
+  // Legacy session-scoped list returns arrays. Any other shape, including the
+  // page object added in DSH 0.2.2 (which also ships catalog()), is unverifiable.
+  for (const agent of liveAgents) {
+    const active = await schedule.list({ sessionId: String(agent.id) });
+    if (!Array.isArray(active) || active.length > 0) return true;
   }
   return false;
 }

@@ -55,7 +55,7 @@ test("BackgroundJobsPillController updates only display fields and holds pill vi
     title: string;
     label: string;
     visible: boolean;
-    updates: Array<{ title?: string; label?: string; visible?: boolean }>;
+    updates: Array<{ label: string; visible: boolean }>;
     removed: number;
   }> = [];
 
@@ -66,7 +66,13 @@ test("BackgroundJobsPillController updates only display fields and holds pill vi
 
   const controller = createBackgroundJobsPillController({
     addPill(input) {
-      const record = { ...input, updates: [] as Array<{ title?: string; label?: string; visible?: boolean }>, removed: 0 };
+      const record = {
+        id: "dsh-jobs",
+        title: "Jobs",
+        ...input,
+        updates: [] as Array<{ label: string; visible: boolean }>,
+        removed: 0,
+      };
       created.push(record);
       const registration: PillButtonRegistration = {
         update(patch) {
@@ -115,7 +121,6 @@ test("BackgroundJobsPillController updates only display fields and holds pill vi
     { agentId: "agent-1", workspaceId: "ws-1", runtimeId: "rt-1", activeCount: 0, totalCount: 1 },
   ]);
   assert.deepEqual(created[0]?.updates.at(-1), {
-    title: "Jobs",
     label: "Jobs",
     visible: true,
   });
@@ -123,7 +128,6 @@ test("BackgroundJobsPillController updates only display fields and holds pill vi
   // Closing the popover hides the pill immediately when activeCount is 0.
   controller.onPopoverClose("agent-1");
   assert.deepEqual(created[0]?.updates.at(-1), {
-    title: "Jobs",
     label: "Jobs",
     visible: false,
   });
@@ -294,7 +298,7 @@ test("client entry degrades gracefully without client.subscribe on Paseo 0.11-0.
         summaries: [{ agentId: "a-1", workspaceId: "ws-1", runtimeId: "rt-1", activeCount: 2, totalCount: 2 }],
       });
       const patch = pillsAdded[0]?.updates.at(-1);
-      assert.deepEqual(patch, { title: "Jobs", label: "2 jobs", visible: true });
+      assert.deepEqual(patch, { label: "2 jobs", visible: true });
       assert.equal("behavior" in patch!, false);
       assert.equal("icon" in patch!, false);
 

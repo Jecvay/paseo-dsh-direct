@@ -30,12 +30,7 @@ export interface SessionJobsObserver {
   onSessionClosed(runtimeId: string): void;
 }
 
-interface TrackedRuntime {
-  readonly runtimeId: string;
-  readonly agentId: string;
-  readonly workspaceId?: string;
-  readonly nativeSessionId: string;
-  readonly bridge: DshBridge;
+interface TrackedRuntime extends ObservedJobSession {
   supported: boolean;
   jobs: BackgroundJobItem[];
   revision: number;
@@ -99,23 +94,17 @@ function createSnapshotPusher<Event>(
   context: Pick<PluginSubscriptionContext<Event>, "push" | "signal">,
 ): SnapshotPusher<Event> {
   let scheduled = false;
-  let hasPending = false;
-  let pending!: Event;
+  let pending: Event | undefined;
 
   const drain = async (): Promise<void> => {
-    try {
-      while (hasPending && !context.signal.aborted) {
-        const next = pending;
-        hasPending = false;
+    scheduled = false;
+    while (pending !== undefined && !context.signal.aborted) {
+      const next = pending;
+      pending = undefined;
+      try {
         await context.push(next);
-      }
-    } catch {
-      hasPending = false;
-    } finally {
-      scheduled = false;
-      if (hasPending && !context.signal.aborted) {
-        scheduled = true;
-        void Promise.resolve().then(drain);
+      } catch {
+        pending = undefined;
       }
     }
   };
@@ -123,7 +112,6 @@ function createSnapshotPusher<Event>(
   return (event: Event) => {
     if (context.signal.aborted) return;
     pending = event;
-    hasPending = true;
     if (scheduled) return;
     scheduled = true;
     void Promise.resolve().then(drain);
@@ -252,6 +240,21 @@ export function createBackgroundJobsHub(
     for (const wake of [...wakers]) wake();
   };
 
+  const publishJobs = (
+    runtime: TrackedRuntime,
+    supported: boolean,
+    jobs: readonly BridgeJobSummary[],
+  ): void => {
+    runtime.supported = supported;
+    runtime.jobs = jobs.map(toBackgroundJobItem);
+    runtime.revision += 1;
+    if (runtimeByAgent.get(runtime.agentId) === runtime.runtimeId) {
+      broadcastSummaries();
+      broadcastAgent(runtime.agentId);
+    }
+    wakeOutputReaders(runtime.runtimeId);
+  };
+
   const addOutputWaker = (runtimeId: string, wake: () => void): (() => void) => {
     let target = outputWakers.get(runtimeId);
     if (!target) {
@@ -295,17 +298,12 @@ export function createBackgroundJobsHub(
         .request("session.jobs.list", { sessionId: runtime.nativeSessionId })
         .then((result) => {
           if (disposed || runtime.closed || runtime.revision !== initialRevision) return;
-          runtime.supported = result.supported;
-          runtime.jobs = result.jobs.map(toBackgroundJobItem);
-          runtime.revision += 1;
-          if (runtimeByAgent.get(runtime.agentId) === runtime.runtimeId) {
-            broadcastSummaries();
-            broadcastAgent(runtime.agentId);
-          }
-          wakeOutputReaders(runtime.runtimeId);
+          publishJobs(runtime, result.supported, result.jobs);
         })
         .catch(() => {
           // A bridge that closes during startup or lacks the method degrades cleanly.
+          if (disposed || runtime.closed || runtime.revision !== initialRevision) return;
+          publishJobs(runtime, false, []);
         });
     },
 
@@ -313,14 +311,7 @@ export function createBackgroundJobsHub(
       if (disposed) return;
       const runtime = byRuntime.get(runtimeId);
       if (!runtime || runtime.closed) return;
-      runtime.supported = true;
-      runtime.jobs = jobs.map(toBackgroundJobItem);
-      runtime.revision += 1;
-      if (runtimeByAgent.get(runtime.agentId) === runtime.runtimeId) {
-        broadcastSummaries();
-        broadcastAgent(runtime.agentId);
-      }
-      wakeOutputReaders(runtime.runtimeId);
+      publishJobs(runtime, true, jobs);
     },
 
     onSessionClosed(runtimeId) {
