@@ -259,47 +259,48 @@ test("canStopSessionRuntime vetoes running, maintenance, and queued inbox work",
   );
 });
 
-test("canStopSessionRuntime checks process jobs including child and unowned jobs", async () => {
-  const harness = makeHarness({
-    jobs: {
-      list: (caller?: string) =>
-        caller === undefined
-          ? [{ id: "bash-child", owner: "child-1", status: "running" }]
-          : [],
-    },
+test("canStopSessionRuntime checks caller-fenced process jobs including root, child, peer, and unowned jobs", async () => {
+  const createFencedJobs = (
+    entries: Array<{ id: string; owner?: string; status: "running" | "stopping" | "completed" | "killed" | "failed" }>,
+  ): HostServices["jobs"] => ({
+    list: (caller?: string) =>
+      entries.filter((job) => job.owner === undefined || job.owner === caller),
   });
-  const child = makeAgent("child-1", harness.ctx, {
+
+  const rootJobHarness = makeHarness({
+    jobs: createFencedJobs([{ id: "bash-root", owner: "root-1", status: "running" }]),
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(rootJobHarness)), false);
+
+  const childHarness = makeHarness({
+    jobs: createFencedJobs([{ id: "bash-child", owner: "child-1", status: "running" }]),
+  });
+  const child = makeAgent("child-1", childHarness.ctx, {
     parentSession: "root-1",
   });
-  harness.live.set(child.id, child);
-  assert.equal(
-    await canStopSessionRuntime({
-      ctx: harness.ctx,
-      sessionId: "root-1",
-      rootAgent: harness.root,
-      hasBridgeActivity: () => false,
-      hasActiveSubagentRuns: () => false,
+  childHarness.live.set(child.id, child);
+  assert.equal(await canStopSessionRuntime(safetyInput(childHarness)), false);
 
-    }),
-    false,
-  );
-
-  const unownedJob = makeHarness({
-    jobs: {
-      list: () => [{ id: "bash-shared", status: "stopping" }],
-    },
+  const peerHarness = makeHarness({
+    jobs: createFencedJobs([{ id: "bash-peer", owner: "peer-1", status: "stopping" }]),
   });
-  assert.equal(
-    await canStopSessionRuntime({
-      ctx: unownedJob.ctx,
-      sessionId: "root-1",
-      rootAgent: unownedJob.root,
-      hasBridgeActivity: () => false,
-      hasActiveSubagentRuns: () => false,
+  peerHarness.live.set("peer-1", makeAgent("peer-1", peerHarness.ctx));
+  assert.equal(await canStopSessionRuntime(safetyInput(peerHarness)), false);
 
-    }),
-    false,
-  );
+  const unownedHarness = makeHarness({
+    jobs: createFencedJobs([{ id: "bash-shared", status: "stopping" }]),
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(unownedHarness)), false);
+
+  const settledHarness = makeHarness({
+    jobs: createFencedJobs([
+      { id: "bash-root-done", owner: "root-1", status: "completed" },
+      { id: "bash-child-killed", owner: "child-1", status: "killed" },
+      { id: "bash-shared-failed", status: "failed" },
+    ]),
+  });
+  settledHarness.live.set("child-1", makeAgent("child-1", settledHarness.ctx, { parentSession: "root-1" }));
+  assert.equal(await canStopSessionRuntime(safetyInput(settledHarness)), true);
 });
 
 test("canStopSessionRuntime vetoes armed active goals and active schedules, while allowing paused or absent ones", async () => {
@@ -518,12 +519,171 @@ test("runtime inspection protects unrelated agents and permits idle peers", asyn
 
 test("global jobs protect other and already detached owners", async () => {
   for (const owner of ["peer", "detached", undefined]) {
-    const harness = makeHarness({ jobs: { list: (caller) => {
-      assert.equal(caller, undefined);
-      return [{ id: "busy", owner, status: "running" }];
-    } } });
+    const seenCallers: Array<string | undefined> = [];
+    const harness = makeHarness({
+      jobs: {
+        list: (caller) => {
+          seenCallers.push(caller);
+          return caller === undefined
+            ? [{ id: "busy", owner, status: "running" }]
+            : [];
+        },
+      },
+    });
     assert.equal(await canStopSessionRuntime(safetyInput(harness)), false);
+    assert.ok(seenCallers.includes(undefined));
   }
+});
+
+test("canStopSessionRuntime inspects DSH 0.2.2 schedule.catalog and paginated schedule.list", async () => {
+  let catalogEntries: unknown[] = [];
+  const catalogHarness = makeHarness({
+    schedule: {
+      catalog: async () => catalogEntries,
+      list: async () => {
+        throw new Error("schedule.list must not run when schedule.catalog exists");
+      },
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), true);
+
+  const catalogOnlyHarness = makeHarness({
+    schedule: {
+      catalog: async () => [{ id: "sched-ended", status: "ended" }],
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(catalogOnlyHarness)), true);
+
+  catalogEntries = [
+    { id: "sched-paused", status: "paused" },
+    { id: "sched-ended", status: "ended" },
+    { id: "sched-legacy-inactive", status: "inactive" },
+  ];
+  assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), true);
+
+  catalogEntries = [{ id: "sched-legacy-exec", status: "inactive", executionActive: true }];
+  assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), false);
+
+  catalogEntries = [{ id: "sched-active", status: "active" }];
+  assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), false);
+
+  catalogEntries = [{ id: "sched-exec", status: "ended", executionActive: true }];
+  assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), false);
+
+  catalogEntries = [{ id: "sched-unknown", status: "unexpected" }];
+  assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), false);
+
+  // Unknown or malformed job entries must fail closed.
+  const unknownJobHarness = makeHarness({
+    jobs: {
+      list: () => [{ id: "bash-new", status: "queued" as never }],
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(unknownJobHarness)), false);
+
+  const emptyPaginatedHarness = makeHarness({
+    schedule: {
+      list: async () => ({ items: [], shown: 0, total: 0, limit: 100, offset: 0 }),
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(emptyPaginatedHarness)), true);
+
+  const multiPageInactiveHarness = makeHarness({
+    schedule: {
+      list: async (request) => {
+        if ((request.offset ?? 0) === 0) {
+          return { items: [{ id: "sched-1", status: "paused" }], shown: 1, total: 2, limit: 1, offset: 0 };
+        }
+        return { items: [{ id: "sched-2", status: "ended" }], shown: 1, total: 2, limit: 1, offset: 1 };
+      },
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(multiPageInactiveHarness)), true);
+
+  const emptyNonZeroTotalHarness = makeHarness({
+    schedule: {
+      list: async () => ({ items: [], shown: 0, total: 3, limit: 100, offset: 0 }),
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(emptyNonZeroTotalHarness)), false);
+
+  const totalDriftHarness = makeHarness({
+    schedule: {
+      list: async (request) => {
+        if ((request.offset ?? 0) === 0) {
+          return { items: [{ id: "sched-1", status: "paused" }], shown: 1, total: 2, limit: 1, offset: 0 };
+        }
+        return { items: [{ id: "sched-2", status: "ended" }], shown: 1, total: 3, limit: 1, offset: 1 };
+      },
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(totalDriftHarness)), false);
+
+  const repeatedOffsetHarness = makeHarness({
+    schedule: {
+      list: async () => ({
+        items: [{ id: "sched-1", status: "paused" }],
+        shown: 1,
+        total: 2,
+        limit: 1,
+        offset: 0,
+      }),
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(repeatedOffsetHarness)), false);
+
+  const mismatchedShownHarness = makeHarness({
+    schedule: {
+      list: async () => ({
+        items: [{ id: "sched-1", status: "paused" }],
+        shown: 2,
+        total: 1,
+        limit: 100,
+        offset: 0,
+      }),
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(mismatchedShownHarness)), false);
+
+  const overflowingPageHarness = makeHarness({
+    schedule: {
+      list: async () => ({
+        items: [
+          { id: "sched-1", status: "paused" },
+          { id: "sched-2", status: "ended" },
+        ],
+        shown: 2,
+        total: 1,
+        limit: 100,
+        offset: 0,
+      }),
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(overflowingPageHarness)), false);
+
+  const multiPagePaginatedHarness = makeHarness({
+    schedule: {
+      list: async (request) => {
+        if ((request.offset ?? 0) === 0) {
+          return {
+            items: [{ id: "sched-1", status: "paused" }],
+            shown: 1,
+            total: 2,
+            limit: 1,
+            offset: 0,
+          };
+        }
+        return {
+          items: [{ id: "sched-2", status: "active" }],
+          shown: 1,
+          total: 2,
+          limit: 1,
+          offset: 1,
+        };
+      },
+    },
+  });
+  assert.equal(await canStopSessionRuntime(safetyInput(multiPagePaginatedHarness)), false);
 });
 
 test("root-scoped external runs settle only their own root and ignore late ends", () => {

@@ -1,4 +1,4 @@
-import type { HostAgent, HostContext } from "./host.js";
+import type { HostAgent, HostContext, HostServices } from "./host.js";
 
 /**
  * Tracks published subagent runs between `subagent/start` and `subagent/end`.
@@ -133,7 +133,9 @@ export async function canStopSessionRuntime(
       !jobs ||
       typeof jobs.list !== "function" ||
       (goals && typeof goals.get !== "function") ||
-      (schedule && typeof schedule.list !== "function")
+      (schedule &&
+        typeof schedule.catalog !== "function" &&
+        typeof schedule.list !== "function")
     ) {
       return false;
     }
@@ -153,11 +155,8 @@ export async function canStopSessionRuntime(
     };
     const liveAgents = readAgents();
     if (liveAgents.length === 0 || !(await areAgentsQuiescent(liveAgents))) return false;
-    if (schedule) {
-      for (const agent of liveAgents) {
-        const active = await schedule.list({ sessionId: String(agent.id) });
-        if (!Array.isArray(active) || active.length > 0) return false;
-      }
+    if (schedule && (await hasActiveSchedules(schedule, liveAgents))) {
+      return false;
     }
 
     // Schedule reads yield to arbitrary runtime work. Probe maintenance again,
@@ -178,13 +177,13 @@ export async function canStopSessionRuntime(
       const goal = goals?.get(agent);
       if (goal?.phase === "active" && goal.activation === "armed") return false;
     }
-    // No caller filter: jobs can outlive their owner agent's registry entry.
-    const views = jobs.list();
-    if (
-      !Array.isArray(views) || views.some(
-        (job) => job?.status === "running" || job?.status === "stopping",
-      )
-    ) return false;
+    // DSH fences `jobs.list(caller)` to `owner === undefined || owner === caller`.
+    // Inspect unowned jobs plus every live agent's owned jobs so no running work
+    // in this bridge process can be missed.
+    if (hasActiveJob(jobs.list())) return false;
+    for (const agent of liveAgents) {
+      if (hasActiveJob(jobs.list(String(agent.id)))) return false;
+    }
     return true;
   } catch {
     return false;
@@ -195,6 +194,128 @@ export async function canStopSessionRuntime(
       return false;
     }
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isSettledJob(job: unknown): boolean {
+  if (!isRecord(job)) return false;
+  return (
+    job.status === "completed" ||
+    job.status === "killed" ||
+    job.status === "failed"
+  );
+}
+
+function hasActiveJob(views: unknown): boolean {
+  return !Array.isArray(views) || views.some((job) => !isSettledJob(job));
+}
+
+function isInactiveScheduleEntry(entry: unknown): boolean {
+  if (!isRecord(entry)) return false;
+  if (entry.executionActive !== undefined && entry.executionActive !== false) {
+    return false;
+  }
+  return (
+    entry.status === "paused" ||
+    entry.status === "ended" ||
+    entry.status === "inactive"
+  );
+}
+
+interface SchedulePage {
+  items: readonly unknown[];
+  total: number;
+  offset?: number;
+  shown?: number;
+}
+
+function isSchedulePage(value: unknown): value is SchedulePage {
+  if (!isRecord(value)) return false;
+  if (
+    !Array.isArray(value.items) ||
+    typeof value.total !== "number" ||
+    !Number.isSafeInteger(value.total) ||
+    value.total < 0
+  ) {
+    return false;
+  }
+  if (
+    value.offset !== undefined &&
+    (typeof value.offset !== "number" ||
+      !Number.isSafeInteger(value.offset) ||
+      value.offset < 0)
+  ) {
+    return false;
+  }
+  if (
+    value.shown !== undefined &&
+    (typeof value.shown !== "number" ||
+      !Number.isSafeInteger(value.shown) ||
+      value.shown !== value.items.length)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isValidSchedulePageWindow(
+  page: SchedulePage,
+  expectedOffset: number,
+  expectedTotal: number,
+  requireOffset: boolean,
+): boolean {
+  if (page.total !== expectedTotal) return false;
+  if (requireOffset && page.offset === undefined) return false;
+  if (page.offset !== undefined && page.offset !== expectedOffset) return false;
+  if (expectedOffset + page.items.length > expectedTotal) return false;
+  return true;
+}
+
+const SCHEDULE_PAGE_LIMIT = 500;
+
+async function hasActiveSchedules(
+  schedule: NonNullable<HostServices["schedule"]>,
+  liveAgents: readonly HostAgent[],
+): Promise<boolean> {
+  if (typeof schedule.catalog === "function") {
+    const entries = await schedule.catalog();
+    if (!Array.isArray(entries)) return true;
+    return entries.some((entry) => !isInactiveScheduleEntry(entry));
+  }
+  if (typeof schedule.list !== "function") return true;
+  const first = await schedule.list({ sessionId: String(liveAgents[0]!.id) });
+  if (Array.isArray(first)) {
+    if (first.length > 0) return true;
+    for (const agent of liveAgents.slice(1)) {
+      const active = await schedule.list({ sessionId: String(agent.id) });
+      if (!Array.isArray(active) || active.length > 0) return true;
+    }
+    return false;
+  }
+  if (!isSchedulePage(first)) return true;
+  const needsMorePages = first.items.length < first.total;
+  if (!isValidSchedulePageWindow(first, 0, first.total, needsMorePages)) {
+    return true;
+  }
+  if (first.items.length === 0 && first.total > 0) return true;
+  if (first.items.some((entry) => !isInactiveScheduleEntry(entry))) return true;
+  let offset = first.items.length;
+  while (offset < first.total) {
+    const page = await schedule.list({ offset, limit: SCHEDULE_PAGE_LIMIT });
+    if (
+      !isSchedulePage(page) ||
+      !isValidSchedulePageWindow(page, offset, first.total, true) ||
+      page.items.length === 0
+    ) {
+      return true;
+    }
+    if (page.items.some((entry) => !isInactiveScheduleEntry(entry))) return true;
+    offset += page.items.length;
+  }
+  return false;
 }
 
 function isAgentSynchronouslyIdle(agent: HostAgent): boolean {
