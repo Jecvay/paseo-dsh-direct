@@ -12,6 +12,7 @@ import {
   formatJobStatusLabel,
   jobTabStatesEqual,
   pickSelectedJob,
+  planStaleRuntimeTabState,
   readJobTabState,
   resolvePanelJobSelection,
   shouldShowJobsPill,
@@ -391,6 +392,33 @@ test("resolvePanelJobSelection honors explicit new-tab params while preserving c
       runtimeId: "rt-1",
     }),
     { jobId: "job-A", applyParam: true, rebaseRevision: false, staleRuntime: false },
+  );
+});
+
+test("planStaleRuntimeTabState consumes the current revision and picks a live replacement", () => {
+  const active = {
+    id: "active-1",
+    kind: "bash",
+    label: "active-1",
+    status: "running" as const,
+    ownerKind: "root" as const,
+    startedAt: 1_000,
+    outputTotalBytes: 0,
+    outputEarliestBytes: 0,
+    canReadOutput: true,
+    canStop: true,
+  };
+  assert.deepEqual(
+    planStaleRuntimeTabState({ jobs: [active], preferredJobId: "old-job", revision: 3 }),
+    { jobId: "active-1", appliedRevision: 3 },
+  );
+  assert.deepEqual(
+    planStaleRuntimeTabState({ jobs: [], preferredJobId: "old-job", revision: 3 }),
+    { appliedRevision: 3 },
+  );
+  assert.deepEqual(
+    planStaleRuntimeTabState({ jobs: [], preferredJobId: undefined, revision: Number.NaN }),
+    { appliedRevision: 0 },
   );
 });
 

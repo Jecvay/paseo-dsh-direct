@@ -10,6 +10,7 @@ import {
   formatJobsHeaderSummary,
   jobTabStatesEqual,
   pickSelectedJob,
+  planStaleRuntimeTabState,
   readJobTabState,
   resolvePanelJobSelection,
   type PersistedJobTabState,
@@ -129,10 +130,10 @@ function AgentBackgroundJobPanel({
   // DSH reuses job ids across runtimes, so keeping it could target an unrelated job.
   useEffect(() => {
     if (!staleRuntime) return;
-    const replacement = hasJobs ? pickSelectedJob(jobs, preferredJobId)?.id : undefined;
     // Consume the tab's old `params.jobId` at this revision: it belongs to the previous runtime,
     // and only a later explicit open (`revision` advances) may retarget the panel again.
-    persistTabState(replacement, revision);
+    const plan = planStaleRuntimeTabState({ jobs, preferredJobId, revision });
+    persistTabState(plan.jobId, plan.appliedRevision);
   }, [
     agentId,
     hasJobs,

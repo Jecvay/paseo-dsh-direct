@@ -216,6 +216,18 @@ export function pickSelectedJob(
   return newest;
 }
 
+export function planStaleRuntimeTabState(input: {
+  jobs: readonly BackgroundJobItem[];
+  preferredJobId: string | undefined;
+  revision: number;
+}): { jobId?: string; appliedRevision: number } {
+  const replacement = pickSelectedJob(input.jobs, input.preferredJobId);
+  return {
+    ...(replacement ? { jobId: replacement.id } : {}),
+    appliedRevision: Number.isFinite(input.revision) ? input.revision : 0,
+  };
+}
+
 export interface PillButtonRegistration {
   update(patch: { label: string; visible: boolean }): void;
   remove(): void;
