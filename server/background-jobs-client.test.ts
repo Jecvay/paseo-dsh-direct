@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import {
   createBackgroundJobsPillController,
   createSelectedJobStore,
+  fenceStoreJobForRuntime,
   formatJobElapsed,
   formatJobsHeaderSummary,
   formatJobsPillLabel,
@@ -99,8 +100,18 @@ test("SelectedJobStore isolates per-agent state, ignores no-ops, and handles dup
   assert.equal(store.get("agent-1"), undefined);
   store.select(" agent-1 ", " bash-2 ");
   assert.equal(store.get("agent-1"), "bash-2");
+  assert.deepEqual(store.getSelection("agent-1"), { jobId: "bash-2" });
   assert.equal(agent1Notifications, 1);
   assert.equal(agent2Notifications, 0);
+
+  // Runtime generations are stored with the selection and fence a reused job id.
+  store.select("agent-rt", "bash-2", " rt-1 ");
+  assert.deepEqual(store.getSelection("agent-rt"), { jobId: "bash-2", runtimeId: "rt-1" });
+  store.select("agent-rt", "bash-2", "rt-1");
+  assert.equal(fenceStoreJobForRuntime(store.getSelection("agent-rt"), "rt-1"), "bash-2");
+  assert.equal(fenceStoreJobForRuntime(store.getSelection("agent-rt"), "rt-2"), undefined);
+  assert.equal(fenceStoreJobForRuntime({ jobId: "legacy" }, "rt-2"), "legacy");
+  assert.equal(fenceStoreJobForRuntime(undefined, "rt-1"), undefined);
 
   // Re-selecting the same jobId is a no-op with no redundant notification.
   store.select("agent-1", "bash-2");

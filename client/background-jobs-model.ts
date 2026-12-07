@@ -17,9 +17,16 @@ function trimNonEmpty(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+export interface SelectedJobSelection {
+  readonly jobId: string;
+  /** Paseo runtime generation that produced `jobId`; omitted by legacy callers. */
+  readonly runtimeId?: string;
+}
+
 export interface SelectedJobStore {
-  select(agentId: string, jobId: string): void;
+  select(agentId: string, jobId: string, runtimeId?: string): void;
   get(agentId: string): string | undefined;
+  getSelection(agentId: string): SelectedJobSelection | undefined;
   subscribe(agentId: string, listener: () => void): () => void;
   clear(agentId: string): void;
   clearAll(): void;
@@ -32,7 +39,7 @@ export interface SelectedJobStore {
  * already-open panel responsive across popover switches on Paseo 0.20+.
  */
 export function createSelectedJobStore(): SelectedJobStore {
-  const entries = new Map<string, string>();
+  const entries = new Map<string, SelectedJobSelection>();
   const listenersByAgent = new Map<string, Set<() => void>>();
 
   const notify = (agentId: string): void => {
@@ -44,15 +51,25 @@ export function createSelectedJobStore(): SelectedJobStore {
   };
 
   return {
-    select(agentId, jobId) {
+    select(agentId, jobId, runtimeId) {
       const normalizedAgent = trimNonEmpty(agentId);
       const normalizedJob = trimNonEmpty(jobId);
       if (!normalizedAgent || !normalizedJob) return;
-      if (entries.get(normalizedAgent) === normalizedJob) return;
-      entries.set(normalizedAgent, normalizedJob);
+      const normalizedRuntime = trimNonEmpty(runtimeId);
+      const previous = entries.get(normalizedAgent);
+      if (previous?.jobId === normalizedJob && previous.runtimeId === normalizedRuntime) {
+        return;
+      }
+      entries.set(normalizedAgent, {
+        jobId: normalizedJob,
+        ...(normalizedRuntime !== undefined ? { runtimeId: normalizedRuntime } : {}),
+      });
       notify(normalizedAgent);
     },
     get(agentId) {
+      return entries.get(agentId.trim())?.jobId;
+    },
+    getSelection(agentId) {
       return entries.get(agentId.trim());
     },
     subscribe(agentId, listener) {
@@ -83,6 +100,22 @@ export function createSelectedJobStore(): SelectedJobStore {
       }
     },
   };
+}
+
+/**
+ * Drops a stored selection that belongs to an older DSH runtime. Legacy entries without a
+ * runtime id stay usable, and the early empty-runtime render does not drop a fresh selection.
+ */
+export function fenceStoreJobForRuntime(
+  selection: SelectedJobSelection | undefined,
+  runtimeId: string | undefined,
+): string | undefined {
+  if (!selection) return undefined;
+  const liveRuntime = trimNonEmpty(runtimeId);
+  if (selection.runtimeId && liveRuntime && selection.runtimeId !== liveRuntime) {
+    return undefined;
+  }
+  return selection.jobId;
 }
 
 export interface PersistedJobTabState {

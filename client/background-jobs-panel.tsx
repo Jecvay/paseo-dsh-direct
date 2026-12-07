@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { isBackgroundJobActive } from "../shared/background-jobs.js";
 import {
+  fenceStoreJobForRuntime,
   formatJobsHeaderSummary,
   jobTabStatesEqual,
   pickSelectedJob,
@@ -84,20 +85,32 @@ function AgentBackgroundJobPanel({
       ? pendingTabState.state
       : rawTabState;
 
-  const [storeJobId, setStoreJobId] = useState<string | undefined>(() =>
-    selectedJobs.get(agentId),
+  const [storeSelection, setStoreSelection] = useState(() =>
+    selectedJobs.getSelection(agentId),
   );
 
   useEffect(() => {
-    setStoreJobId(selectedJobs.get(agentId));
+    setStoreSelection(selectedJobs.getSelection(agentId));
     return selectedJobs.subscribe(agentId, () => {
-      setStoreJobId(selectedJobs.get(agentId));
+      setStoreSelection(selectedJobs.getSelection(agentId));
     });
   }, [agentId, selectedJobs]);
 
   const { subscription, roster, rosterClosed, readyRoster, jobs, runtimeId, now } =
     useAgentJobsRoster(agentId);
   const hasJobs = Boolean(readyRoster && readyRoster.supported && jobs.length > 0);
+  const storeJobId = fenceStoreJobForRuntime(storeSelection, runtimeId);
+
+  // Drop a stored selection from an older runtime after the live roster identifies its own.
+  useEffect(() => {
+    if (
+      storeSelection?.runtimeId &&
+      runtimeId &&
+      storeSelection.runtimeId !== runtimeId
+    ) {
+      selectedJobs.clear(agentId);
+    }
+  }, [agentId, runtimeId, selectedJobs, storeSelection?.runtimeId]);
 
   const {
     jobId: preferredJobId,

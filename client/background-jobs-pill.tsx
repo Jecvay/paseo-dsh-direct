@@ -151,12 +151,19 @@ export function registerBackgroundJobsPills(
 
       // Select before opening so Paseo 0.19's `{ agentId }` retry mounts with the right job, then
       // roll back if every path fails.
-      const previousJobId = selectedJobs.get(normalizedAgentId);
+      const previousSelection = selectedJobs.getSelection(normalizedAgentId);
       const rollbackSelection = (): void => {
-        if (previousJobId) selectedJobs.select(normalizedAgentId, previousJobId);
-        else selectedJobs.clear(normalizedAgentId);
+        if (previousSelection) {
+          selectedJobs.select(
+            normalizedAgentId,
+            previousSelection.jobId,
+            previousSelection.runtimeId,
+          );
+        } else {
+          selectedJobs.clear(normalizedAgentId);
+        }
       };
-      selectedJobs.select(normalizedAgentId, normalizedJobId);
+      selectedJobs.select(normalizedAgentId, normalizedJobId, runtimeId ?? liveRuntimeId);
 
       // Step through 0.20+ (`{ agentId, jobId }` beside) -> 0.19.x (`{ agentId }` beside,
       // using `selectedJobs` for `jobId`) -> 0.16–0.18 Explorer fallback. Sync throws happen
