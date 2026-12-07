@@ -2,8 +2,6 @@ import { defineRpc, type PluginSubscriptionContract } from "@getpaseo/plugin";
 import { z } from "zod";
 import { MAX_BRIDGE_JOB_OUTPUT_BYTES } from "./bridge-protocol.js";
 
-const SUBSCRIPTION_NAME = /^[a-z][a-z0-9._-]*$/;
-
 /**
  * Lucide icon name for the composer pill (`lucide-react-native` PascalCase export).
  * Paseo rejects the entire client contribution if the icon export name is invalid.
@@ -27,12 +25,8 @@ function defineCompatibleSubscription<
   input: InputSchema;
   event: EventSchema;
 }): PluginSubscriptionContract<InputSchema, EventSchema> {
-  const name = definition.name.trim();
-  if (!SUBSCRIPTION_NAME.test(name)) {
-    throw new Error(`Invalid plugin subscription: ${definition.name}`);
-  }
   return {
-    name,
+    name: definition.name,
     input: definition.input,
     event: definition.event,
   };
@@ -110,16 +104,14 @@ export const agentJobsRosterEventSchema = z.discriminatedUnion("state", [
 
 export type AgentJobsRosterEvent = z.infer<typeof agentJobsRosterEventSchema>;
 
-export const agentJobOutputEventSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("snapshot"),
-    text: z.string(),
-    truncatedHead: z.boolean(),
-    totalBytes: z.number().int().nonnegative(),
-    status: backgroundJobStatusSchema.optional(),
-    missing: z.boolean(),
-  }),
-]);
+export const agentJobOutputEventSchema = z.object({
+  type: z.literal("snapshot"),
+  text: z.string(),
+  truncatedHead: z.boolean(),
+  totalBytes: z.number().int().nonnegative(),
+  status: backgroundJobStatusSchema.optional(),
+  missing: z.boolean(),
+});
 
 export type AgentJobOutputEvent = z.infer<typeof agentJobOutputEventSchema>;
 

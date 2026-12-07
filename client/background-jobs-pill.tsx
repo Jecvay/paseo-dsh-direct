@@ -27,13 +27,13 @@ export function registerBackgroundJobsPills(
   });
 
   controller = createBackgroundJobsPillController({
-    addPill({ id, workspaceId, agentId, title, label, visible }) {
+    addPill({ workspaceId, agentId, label, visible }) {
       const registration = client.addComposerPill({
-        id,
+        id: "dsh-jobs",
         workspaceId,
         agentId,
         button: {
-          title,
+          title: "Jobs",
           icon: JOBS_PILL_ICON,
           label,
           visible,
@@ -45,11 +45,7 @@ export function registerBackgroundJobsPills(
       });
       return {
         update(patch) {
-          registration.update({
-            ...(patch.title !== undefined ? { title: patch.title } : {}),
-            ...(patch.label !== undefined ? { label: patch.label } : {}),
-            ...(patch.visible !== undefined ? { visible: patch.visible } : {}),
-          });
+          registration.update({ label: patch.label, visible: patch.visible });
         },
         remove() {
           registration.remove();

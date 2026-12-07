@@ -177,6 +177,8 @@ export class BridgeService {
   private readonly lastUsage = new Map<string, string>();
   /** Last background-jobs payload sent per root session, so unchanged rosters stay quiet. */
   private readonly lastJobsPayload = new Map<string, string>();
+  /** Live jobs by id from the process-wide event stream, including detached or unowned owners. */
+  private readonly activeJobIds = new Map<string, string | undefined>();
   private readonly jobsFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Folded titles per session id, so repeated import listings stay cheap. */
   private readonly titles = new Map<string, string>();
@@ -384,7 +386,13 @@ export class BridgeService {
         jobsService.events.subscribe({ owners: "all" }, (event) => {
           // Output chunks never change the roster; preview readers pull via readAt.
           if (event.type === "output" || !event.job) return;
+          const id = String(event.job.id);
           const owner = event.job.owner === undefined ? undefined : String(event.job.owner);
+          if (event.type === "settled" || event.type === "removed") {
+            this.activeJobIds.delete(id);
+          } else {
+            this.activeJobIds.set(id, owner);
+          }
           if (owner === undefined) {
             for (const rootId of this.roots) this.scheduleJobsRefresh(rootId);
             return;
@@ -672,6 +680,31 @@ export class BridgeService {
     };
   }
 
+  private listJobViews(
+    rootId: string,
+    jobsService: NonNullable<HostServices["jobs"]>,
+  ): BridgeJobSummary[] {
+    if (typeof jobsService.list !== "function") return [];
+    const canReadOutput = typeof jobsService.readAt === "function";
+    const canStopRegistry = typeof jobsService.kill === "function";
+    const seen = new Map<string, BridgeJobSummary>();
+    for (const caller of this.jobCallers(rootId)) {
+      let rows: HostJobView[];
+      try {
+        rows = jobsService.list(caller);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(rows)) continue;
+      for (const view of rows) {
+        if (!view || typeof view.id !== "string" || seen.has(view.id)) continue;
+        const mapped = this.toBridgeJobSummary(view, rootId, canReadOutput, canStopRegistry);
+        if (mapped) seen.set(mapped.id, mapped);
+      }
+    }
+    return [...seen.values()];
+  }
+
   private findSessionJob(
     rootId: string,
     jobId: string,
@@ -703,27 +736,7 @@ export class BridgeService {
       }
       return undefined;
     }
-    if (typeof jobsService.list !== "function") return undefined;
-    for (const caller of callers) {
-      let rows: HostJobView[];
-      try {
-        rows = jobsService.list(caller);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(rows)) continue;
-      for (const view of rows) {
-        if (!view || view.id !== jobId) continue;
-        const mapped = this.toBridgeJobSummary(
-          view,
-          rootId,
-          canReadOutput,
-          canStopRegistry,
-        );
-        if (mapped) return mapped;
-      }
-    }
-    return undefined;
+    return this.listJobViews(rootId, jobsService).find((job) => job.id === jobId);
   }
 
   private collectSessionJobs(
@@ -733,26 +746,10 @@ export class BridgeService {
     if (!jobsService || typeof jobsService.list !== "function") {
       return { supported: false, jobs: [] };
     }
-    const canReadOutput = typeof jobsService.readAt === "function";
-    const canStopRegistry = typeof jobsService.kill === "function";
-    const seen = new Map<string, BridgeJobSummary>();
-    for (const caller of this.jobCallers(rootId)) {
-      let rows: HostJobView[];
-      try {
-        rows = jobsService.list(caller);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(rows)) continue;
-      for (const view of rows) {
-        if (!view || typeof view.id !== "string" || seen.has(view.id)) continue;
-        const mapped = this.toBridgeJobSummary(view, rootId, canReadOutput, canStopRegistry);
-        if (mapped) seen.set(mapped.id, mapped);
-      }
-    }
+    const all = this.listJobViews(rootId, jobsService);
     const active: BridgeJobSummary[] = [];
     const settled: BridgeJobSummary[] = [];
-    for (const job of seen.values()) {
+    for (const job of all) {
       if (job.status === "running" || job.status === "stopping") active.push(job);
       else settled.push(job);
     }
@@ -770,7 +767,14 @@ export class BridgeService {
 
   private listSessionJobs(sessionId: string): { supported: boolean; jobs: BridgeJobSummary[] } {
     const rootId = String(this.agent(sessionId).id);
-    return this.collectSessionJobs(rootId);
+    const result = this.collectSessionJobs(rootId);
+    // Seed the coalescing baseline from the same snapshot the subscriber receives,
+    // so a job that starts and ends during a later flush cannot be resurrected by
+    // comparing against an older open-time baseline.
+    if (result.supported && !this.lastJobsPayload.has(rootId)) {
+      this.lastJobsPayload.set(rootId, JSON.stringify(result.jobs));
+    }
+    return result;
   }
 
   private boundOutputChunks(
@@ -829,7 +833,8 @@ export class BridgeService {
     try {
       slice = jobsService.readAt(jobId, fromByte, caller);
     } catch {
-      return { job: null, chunks: [], nextByte: fromByte, lossy: false };
+      // The job is still known; a transient read failure must not mark it missing.
+      return { job: found, chunks: [], nextByte: fromByte, lossy: false };
     }
     let latestJob: BridgeJobSummary | null = found;
     if (typeof jobsService.get === "function") {
@@ -841,9 +846,9 @@ export class BridgeService {
             rootId,
             true,
             typeof jobsService.kill === "function",
-          ) ?? null;
+          ) ?? found;
       } catch {
-        latestJob = null;
+        latestJob = found;
       }
     }
     const rawChunks: BridgeJobOutputChunk[] = [];
@@ -1535,10 +1540,6 @@ export class BridgeService {
         selection: modelRef,
         steerCorrelations: new Map(),
       });
-      const initialJobs = this.collectSessionJobs(id);
-      if (initialJobs.supported) {
-        this.lastJobsPayload.set(id, JSON.stringify(initialJobs.jobs));
-      }
       const events = await this.withEventImages(
         handle.agent.session.snapshotEvents(),
       );
@@ -1686,6 +1687,7 @@ export class BridgeService {
           (pending) => pending.request.sessionId === sessionId,
         ),
       hasActiveSubagentRuns: () => this.subagentRuns.hasActiveRuns(),
+      hasActiveJobs: () => this.activeJobIds.size > 0,
     });
   }
 
@@ -1742,6 +1744,7 @@ export class BridgeService {
       for (const timer of this.jobsFlushTimers.values()) clearTimeout(timer);
       this.jobsFlushTimers.clear();
       this.lastJobsPayload.clear();
+      this.activeJobIds.clear();
       for (const dispose of this.subscriptions.splice(0)) dispose();
       if (results.some((result) => result.status === "rejected"))
         throw new Error("One or more DSH sessions failed to close");
