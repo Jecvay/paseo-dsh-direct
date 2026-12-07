@@ -73,7 +73,7 @@ Adjust plugin settings in Paseo under **Settings → Plugins** (open the setting
 |---|---|
 | **Executable** | Path or command for `dsh`. Overridden by `PASEO_DSH_EXECUTABLE`. |
 | **Profile** | DSH profile name (default: `paseo`). Overridden by `PASEO_DSH_PROFILE`. Named profiles are not auto-created. |
-| **Startup timeout** | Seconds (`1`–`600`, default `15`) to wait for the bridge ready signal after spawning `dsh`. See [timeout limits](docs/en/installation.md#startup-timeout). |
+| **Startup timeout** | Seconds (`1`–`600`, default `15`) to wait for the bridge ready signal after spawning `dsh`. Slow cold starts may need `120`–`300`; Paseo's own first-connection limit may still apply. See [timeout limits](docs/en/installation.md#startup-timeout). |
 | **Subagents** | Search and pick which models subagents may use via **Edit models**. Selects all available models on first initialization; models added later require opt-in. See [subagent models](docs/en/installation.md#subagent-models). |
 
 **Executable lookup order:** `PASEO_DSH_EXECUTABLE` → Settings (`Executable`) → `agents.providers.dsh-pi.command` → `dsh` on `PATH` (on Windows, falls back to the `dsh` bundled with DSH Desktop).

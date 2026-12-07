@@ -32,6 +32,7 @@ import type {
 } from "../shared/bridge-protocol.js";
 import { pathToFileURL } from "node:url";
 import { slashLine } from "../shared/bridge-protocol.js";
+import { DEFAULT_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
 import {
   DEFAULT_PROFILE,
   describeDshLaunch,
@@ -200,10 +201,12 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
     command: [options.command ?? "dsh"],
     async status(request) {
       options.observeLaunch?.(request?.launch);
+      const configured = (await options.configured?.()) ?? {};
       return dshStatus(
-        resolveDshLaunch((await options.configured?.())?.executable, request?.launch),
+        resolveDshLaunch(configured.executable, request?.launch),
         request?.launch?.env,
         options.detectDshVersion ?? detectDshVersion,
+        configured.startupTimeoutMs,
       );
     },
     async connect(request) {
@@ -235,13 +238,17 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
  * Availability of the local dsh for Paseo 0.11+ provider listings. A dsh that
  * does not answer `--version` is unavailable; a version outside the plugin's
  * major.minor line stays available with the same warning the session timeline
- * shows, since only DSH's own handshake can reject a session.
+ * shows, since only DSH's own handshake can reject a session. The report also
+ * names the effective bridge startup timeout, so a saved value can be checked
+ * without waiting for a slow launch.
  */
 async function dshStatus(
   launch: DshLaunch,
   env: Readonly<Record<string, string>> | undefined,
   detectVersion: DetectVersion,
+  startupTimeoutMs: number | undefined,
 ): Promise<ProviderStatus> {
+  const timeoutLine = startupTimeoutDiagnostic(startupTimeoutMs);
   const dshVersion = await detectVersion(launch.command, { args: launch.args, ...(env ? { env } : {}) }).catch(() => "");
   if (!dshVersion) {
     return {
@@ -249,12 +256,19 @@ async function dshStatus(
       diagnostic:
         `Could not run "${describeDshLaunch(launch)} --version". Install dsh, ` +
         `set agents.providers.dsh-pi.command in Paseo config, set the executable in the DeepSeek Harness plugin settings, or set PASEO_DSH_EXECUTABLE, ` +
-        `then restart the Paseo daemon.`,
+        `then restart the Paseo daemon.` +
+        `\n  ${timeoutLine}`,
     };
   }
   const match = matchVersionLine(PLUGIN_VERSION, dshVersion);
-  if (match === "match") return { available: true };
-  return { available: true, diagnostic: versionWarningMessage(match, PLUGIN_VERSION, dshVersion) };
+  if (match === "match") return { available: true, diagnostic: timeoutLine };
+  return { available: true, diagnostic: `${versionWarningMessage(match, PLUGIN_VERSION, dshVersion)}\n${timeoutLine}` };
+}
+
+/** One diagnostic-report line for the wait actually used: the default or the saved setting. */
+function startupTimeoutDiagnostic(timeoutMs: number | undefined): string {
+  const seconds = (timeoutMs ?? DEFAULT_STARTUP_TIMEOUT_SECONDS * 1000) / 1000;
+  return `Bridge startup timeout: ${seconds}s (${timeoutMs === undefined ? "default" : "plugin setting"})`;
 }
 
 function createConnection(

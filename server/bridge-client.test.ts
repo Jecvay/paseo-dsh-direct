@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { BridgeInitializeResult } from "../shared/bridge-protocol.js";
+import { MAX_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
 import {
   assertBridgeHandshake,
   assertSurfaceRowsPresent,
@@ -20,6 +21,7 @@ import {
   resolveDshExecutable,
   resolveDshHome,
   resolveDshLaunch,
+  startupTimeoutError,
 } from "./bridge-client.js";
 
 describe("resolveDshHome", () => {
@@ -300,6 +302,22 @@ describe("bridge frame decoding", () => {
   });
 });
 
+describe("startupTimeoutError", () => {
+  it("points to the setting and its range below the maximum", () => {
+    assert.equal(
+      startupTimeoutError(15_000).message,
+      `DSH bridge did not become ready within 15000ms. If dsh is slow to start, adjust Startup timeout in the DeepSeek Harness plugin's Connection settings (1-${MAX_STARTUP_TIMEOUT_SECONDS}s) and retry.`,
+    );
+  });
+
+  it("names the maximum and a different cause at the policy limit", () => {
+    assert.equal(
+      startupTimeoutError(MAX_STARTUP_TIMEOUT_SECONDS * 1000).message,
+      `DSH bridge did not become ready within ${MAX_STARTUP_TIMEOUT_SECONDS * 1000}ms. Startup timeout is already at its ${MAX_STARTUP_TIMEOUT_SECONDS}s maximum; the bridge may be failing for another reason.`,
+    );
+  });
+});
+
 describe("bridge ready deadline", () => {
   async function fixture(mode: "delayed" | "never" | "exit") {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-ready-test-"));
@@ -356,7 +374,16 @@ describe("bridge ready deadline", () => {
   it("allows delayed ready with a wider deadline and keeps initialization independent", async () => {
     const f = await fixture("delayed");
     try {
-      await assert.rejects(f.open(200), /did not become ready within 200ms/);
+      await assert.rejects(f.open(200), (error: Error) => {
+        assert.match(error.message, /did not become ready within 200ms/);
+        assert.match(
+          error.message,
+          new RegExp(
+            `adjust Startup timeout in the DeepSeek Harness plugin's Connection settings \\(1-${MAX_STARTUP_TIMEOUT_SECONDS}s\\) and retry`,
+          ),
+        );
+        return true;
+      });
       await f.assertCleaned();
       const bridge = await f.open(2_000);
       try { assert.equal(bridge.initialized.protocolVersion, 1); }

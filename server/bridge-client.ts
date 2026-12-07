@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { DEFAULT_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
+import { DEFAULT_STARTUP_TIMEOUT_SECONDS, MAX_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -484,6 +484,15 @@ export function parseBridgeLine(line: string): RpcResponse | RpcNotification | u
     : undefined;
 }
 
+/** The ready-deadline error; at the policy maximum, name a different cause instead of a larger value. */
+export function startupTimeoutError(timeoutMs: number): Error {
+  const advice =
+    timeoutMs >= MAX_STARTUP_TIMEOUT_SECONDS * 1000
+      ? `Startup timeout is already at its ${MAX_STARTUP_TIMEOUT_SECONDS}s maximum; the bridge may be failing for another reason.`
+      : `If dsh is slow to start, adjust Startup timeout in the DeepSeek Harness plugin's Connection settings (1-${MAX_STARTUP_TIMEOUT_SECONDS}s) and retry.`;
+  return new Error(`DSH bridge did not become ready within ${timeoutMs}ms. ${advice}`);
+}
+
 class JsonlBridgeClient implements DshBridge {
   initialized!: BridgeInitializeResult;
   readonly executable: string;
@@ -543,7 +552,7 @@ class JsonlBridgeClient implements DshBridge {
       const timeout = setTimeout(() => {
         releaseReady();
         releaseFailure();
-        reject(new Error(`DSH bridge did not become ready within ${timeoutMs}ms`));
+        reject(startupTimeoutError(timeoutMs));
       }, timeoutMs);
       const releaseReady = this.on("bridge.ready", () => {
         clearTimeout(timeout);

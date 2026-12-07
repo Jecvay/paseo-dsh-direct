@@ -1,6 +1,6 @@
 {
   "name": "paseo-dsh-direct",
-  "version": "0.2.27",
+  "version": "0.2.28",
   "description": "Direct stdio bridge for local DeepSeek Harness (dsh): native plan review, subagent tracks, tool images, turn metrics, and zero install-time build.",
   "repository": {
     "type": "git",
