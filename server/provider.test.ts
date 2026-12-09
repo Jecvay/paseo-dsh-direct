@@ -341,11 +341,15 @@ describe("dsh provider", () => {
     await closeEntered.promise;
     assert.equal(sessionBridges.length, 1);
 
-    await connection.send({ ...open, requestId: "open-2" });
+    // Let the native close settle first, then park the old session in bridge.close().
+    closeGate.resolve();
     await bridgeCloseEntered.promise;
     assert.equal(sessionBridges.length, 1);
-    closeGate.resolve();
+
+    // The replacement registers while the old bridge close is still awaiting.
+    await connection.send({ ...open, requestId: "open-2" });
     await tick();
+    assert.equal(sessionBridges.length, 1);
     bridgeCloseGate.resolve();
     await tick();
     await tick();
