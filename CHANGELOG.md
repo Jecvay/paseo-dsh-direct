@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.31
+
+- Stop `dsh --profile paseo` children from accumulating after a session bridge fails or is replaced. The plugin now tracks every bridge it creates, closes all of them when the connection closes, keeps a failed session answerable so Paseo can release its runtime, and lets the same agent open again instead of failing with `Session already exists`.
+- Close leftover bridge children when the plugin worker exits unexpectedly, so a crashed worker no longer leaves detached `dsh` processes running until the daemon restarts. A hard kill of the worker still relies on the child seeing stdin EOF.
+- Update the plugin to 0.2.31 and reload it; no configuration change is needed.
+
 ## 0.2.30
 
 - Add a resident `Jobs` log panel beside the conversation for DSH background jobs. Click a job summary or `Panel` in the Jobs popover to open it: Paseo 0.19 and later show the panel side by side on desktop, while Paseo 0.16 to 0.18 open it in the right Explorer column. The panel keeps up to 32 KiB of live tail output, switches between multiple jobs, and stops a job without ending the model turn.

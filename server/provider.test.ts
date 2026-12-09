@@ -48,11 +48,25 @@ class FakeBridge implements DshBridge {
   steerGate?: Promise<void>;
   /** When set, `session.prompt` waits on it before returning, to interleave native events. */
   promptGate?: Promise<void>;
+  /** When set, `session.open` waits on it before returning, like a slow native open. */
+  openGate?: Promise<void>;
+  /** When set, `session.close` waits on it before returning, like a slow native teardown. */
+  closeGate?: Promise<void>;
+  /** Called when `session.close` starts waiting on `closeGate`. */
+  closeEntered?: () => void;
+  /** Close rejects the in-flight `session.close`, like the real bridge shutdown path. */
+  closeRejectsPending = false;
+  /** When set, `close()` waits on it, like the real shutdown/kill path. */
+  bridgeCloseGate?: Promise<void>;
+  /** Called when `close()` starts waiting on `bridgeCloseGate`. */
+  bridgeCloseEntered?: () => void;
   /** Simulate a prompt RPC that fails after DSH already started a turn. */
   promptFailsAfterStart = false;
   closeCount = 0;
   private listeners = new Map<string, Set<(params: unknown) => void>>();
   private failureListeners = new Set<(error: Error) => void>();
+  private terminalError: Error | undefined;
+  private closeFailure: Error | undefined;
 
   constructor(
     private readonly failures: ReadonlySet<keyof BridgeMethods> = new Set(),
@@ -62,8 +76,15 @@ class FakeBridge implements DshBridge {
 
   async request<Name extends keyof BridgeMethods>(method: Name, params: BridgeMethods[Name]["params"], timeoutMs?: number): Promise<BridgeMethods[Name]["result"]> {
     this.calls.push({ method, params, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
+    if (this.terminalError) throw this.terminalError;
     if (this.failures.has(method)) throw new Error(`${method} failed`);
     if (method === "session.can_stop_runtime") return { canStop: this.canStop } as BridgeMethods[Name]["result"];
+    if (method === "session.open" && this.openGate) await this.openGate;
+    if (method === "session.close") {
+      this.closeEntered?.();
+      if (this.closeGate) await this.closeGate;
+      if (this.closeFailure) throw this.closeFailure;
+    }
     if (method === "session.open") {
       const open = params as BridgeMethods["session.open"]["params"];
       return {
@@ -158,9 +179,17 @@ class FakeBridge implements DshBridge {
 
   async close(): Promise<void> {
     this.closeCount += 1;
+    if (this.closeRejectsPending) {
+      this.closeFailure = new Error("bridge exited before session.close");
+      this.fail(this.closeFailure);
+    }
+    this.bridgeCloseEntered?.();
+    if (this.bridgeCloseGate) await this.bridgeCloseGate;
   }
 
   fail(error: Error): void {
+    if (this.terminalError) return;
+    this.terminalError = error;
     for (const listener of this.failureListeners) listener(error);
   }
 
@@ -205,6 +234,193 @@ describe("dsh provider", () => {
       [{ sessionId: "native-new", content: [{ type: "text", text: "/review src/a.ts" }] }],
     );
     await connection.close();
+  });
+
+  it("lets a failed session open again with a fresh bridge and answer the safety query", async () => {
+    const { provider, sessionBridges } = createSessionBridgeProvider();
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "session.can_stop_runtime"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const open = {
+      type: "session.open" as const,
+      requestId: "open-1",
+      sessionId: "paseo-1",
+      history: "skip" as const,
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+    };
+    await connection.send(open);
+    await tick();
+    assert.equal(sessionBridges.length, 1);
+    const first = sessionBridges[0];
+    first.fail(new Error("bridge went away"));
+    await tick();
+    await tick();
+    assert.equal(first.closeCount, 1);
+
+    await connection.send({
+      type: "session.can_stop_runtime",
+      requestId: "stop-1",
+      sessionId: "paseo-1",
+    });
+    await tick();
+    assert.equal(
+      events.find((event) => event.type === "session.can_stop_runtime")?.canStop,
+      true,
+    );
+    assert.equal(
+      first.calls.filter((call) => call.method === "session.can_stop_runtime").length,
+      0,
+    );
+
+    await connection.send({ ...open, requestId: "open-2" });
+    await tick();
+    await tick();
+    assert.equal(events.filter((event) => event.type === "session.opened").length, 2);
+    assert.equal(sessionBridges.length, 2);
+    assert.ok(sessionBridges[1].calls.some((call) => call.method === "session.open"));
+    assert.equal(first.closeCount, 1);
+    await connection.close();
+  });
+
+  it("closes a failed session without messaging its dead bridge", async () => {
+    const bridge = new FakeBridge();
+    const { connection, events } = await openSession(bridge);
+    bridge.fail(new Error("bridge went away"));
+    await tick();
+    await tick();
+    const nativeCloses = bridge.calls.filter((call) => call.method === "session.close").length;
+
+    await connection.send({
+      type: "session.close",
+      requestId: "close-1",
+      sessionId: "paseo-1",
+    });
+    await tick();
+    await tick();
+
+    assert.equal(bridge.calls.filter((call) => call.method === "session.close").length, nativeCloses);
+    assert.equal(bridge.closeCount, 1);
+    assert.ok(events.some((event) => event.type === "session.closed"));
+    assert.ok(events.some((event) => event.type === "request.completed" && event.requestId === "close-1"));
+    await connection.close();
+  });
+
+  it("keeps a replacement session when the previous close finishes late", async () => {
+    const { provider, sessionBridges } = createSessionBridgeProvider();
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const open = {
+      type: "session.open" as const,
+      requestId: "open-1",
+      sessionId: "paseo-1",
+      history: "skip" as const,
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+    };
+    await connection.send(open);
+    await tick();
+    assert.equal(sessionBridges.length, 1);
+
+    const first = sessionBridges[0];
+    const closeGate = deferred<void>();
+    const closeEntered = deferred<void>();
+    const bridgeCloseGate = deferred<void>();
+    const bridgeCloseEntered = deferred<void>();
+    first.closeGate = closeGate.promise;
+    first.closeEntered = () => closeEntered.resolve();
+    first.closeRejectsPending = true;
+    first.bridgeCloseGate = bridgeCloseGate.promise;
+    first.bridgeCloseEntered = () => bridgeCloseEntered.resolve();
+    await connection.send({ type: "session.close", requestId: "close-1", sessionId: "paseo-1" });
+    await closeEntered.promise;
+    assert.equal(sessionBridges.length, 1);
+
+    // Let the native close settle first, then park the old session in bridge.close().
+    closeGate.resolve();
+    await bridgeCloseEntered.promise;
+    assert.equal(sessionBridges.length, 1);
+
+    // The replacement registers while the old bridge close is still awaiting.
+    await connection.send({ ...open, requestId: "open-2" });
+    await tick();
+    assert.equal(sessionBridges.length, 1);
+    bridgeCloseGate.resolve();
+    await tick();
+    await tick();
+    assert.equal(sessionBridges.length, 2);
+    const second = sessionBridges[1];
+
+    assert.equal(first.closeCount, 1);
+    assert.equal(second.closeCount, 0);
+    assert.ok(events.some((event) => event.type === "request.completed" && event.requestId === "close-1"));
+    assert.equal(events.some((event) => event.type === "session.closed" && event.sessionId === "paseo-1"), false);
+    assert.equal(
+      events.some((event) => event.type === "request.failed" && (event.requestId === "close-1" || event.requestId === "open-2")),
+      false,
+    );
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "client-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "still here" }] },
+      },
+    });
+    await tick();
+    assert.ok(second.calls.some((call) => call.method === "session.prompt"));
+    await connection.close();
+  });
+
+  it("closes the losing bridge when two opens race for one id", async () => {
+    const discovery = new FakeBridge();
+    const first = new FakeBridge();
+    const second = new FakeBridge();
+    const firstOpenGate = deferred<void>();
+    first.openGate = firstOpenGate.promise;
+    const bridges = [first, second];
+    const provider = createDshProvider({
+      createBridge: async (launch) => {
+        if (!launch) return discovery;
+        return bridges.shift()!;
+      },
+      detectDshVersion: noVersionWarning,
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const open = {
+      type: "session.open" as const,
+      requestId: "open-1",
+      sessionId: "paseo-1",
+      history: "skip" as const,
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+    };
+    await connection.send(open);
+    await tick();
+    await connection.send({ ...open, requestId: "open-2" });
+    await tick();
+    await tick();
+    firstOpenGate.resolve();
+    await tick();
+    await tick();
+
+    assert.equal(events.filter((event) => event.type === "session.opened").length, 1);
+    assert.ok(events.some((event) => event.type === "request.failed" && event.requestId === "open-1"));
+    assert.equal(first.closeCount, 1);
+    assert.equal(second.closeCount, 0);
+    await connection.close();
+    assert.equal(second.closeCount, 1);
   });
 
   it("forwards the import list window to the bridge and maps the rows", async () => {
@@ -1672,6 +1888,22 @@ async function openSession(
   });
   await tick();
   return { connection, events };
+}
+
+/** A provider whose discovery and session bridges are distinct, so replacement is observable. */
+function createSessionBridgeProvider() {
+  const discovery = new FakeBridge();
+  const sessionBridges: FakeBridge[] = [];
+  const provider = createDshProvider({
+    createBridge: async (launch) => {
+      if (!launch) return discovery;
+      const bridge = new FakeBridge();
+      sessionBridges.push(bridge);
+      return bridge;
+    },
+    detectDshVersion: noVersionWarning,
+  });
+  return { provider, discovery, sessionBridges };
 }
 
 describe("dsh provider shutdown during startup", () => {

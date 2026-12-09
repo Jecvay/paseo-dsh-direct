@@ -20,6 +20,26 @@ type Method = keyof BridgeMethods;
 type Notification = keyof BridgeNotifications;
 
 /**
+ * Bridge children that are still running. The exit hook kills them when the
+ * plugin worker exits through Node's normal exit path (process.exit or an
+ * uncaught exception), so a crashed worker does not leave detached `dsh`
+ * children behind. Hard kills bypass JavaScript; those rely on the bridge
+ * seeing stdin EOF. Only bridge children are tracked; startup probes are
+ * bounded by the caller's abort signal instead.
+ */
+const liveBridgeChildren = new Set<ChildProcessWithoutNullStreams>();
+
+process.once("exit", () => {
+  for (const tracked of liveBridgeChildren) {
+    if (tracked.exitCode === null && tracked.signalCode === null) tracked.kill("SIGKILL");
+  }
+});
+
+function trackBridgeChild(child: ChildProcessWithoutNullStreams): void {
+  liveBridgeChildren.add(child);
+}
+
+/**
  * Default deadline for one bridge request. `session.list` title folds decode a
  * whole session log per row, so callers list large histories with a wider
  * deadline instead of raising this for every method.
@@ -516,6 +536,7 @@ class JsonlBridgeClient implements DshBridge {
   ) {
     this.executable = launch.command;
     this.args = launch.args;
+    trackBridgeChild(child);
     this.exited = new Promise((resolve) => {
       this.resolveExited = resolve;
     });
@@ -531,6 +552,7 @@ class JsonlBridgeClient implements DshBridge {
       this.fail(error);
     });
     child.once("exit", (code, signal) => {
+      liveBridgeChildren.delete(child);
       const suffix = this.stderr.trim() ? `: ${this.stderr.trim()}` : "";
       this.fail(
         new Error(
@@ -540,6 +562,7 @@ class JsonlBridgeClient implements DshBridge {
       this.resolveExited();
     });
     child.once("close", () => {
+      liveBridgeChildren.delete(child);
       frames.flush();
       this.resolveExited();
     });
