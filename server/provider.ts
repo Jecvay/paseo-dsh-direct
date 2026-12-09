@@ -810,7 +810,12 @@ async function openSession(
   // safety query), so a retry can arrive for the same id. Retire it before the
   // new bridge takes over; otherwise the old child loses its only reference.
   const previous = state.sessions.get(input.sessionId);
-  if (previous) await retireSession(previous, state);
+  if (previous) {
+    // Admission ran before this operation's microtask; recheck so a concurrent
+    // open cannot retire a live session.
+    if (!previous.closed) throw new Error(`Session already exists: ${input.sessionId}`);
+    await retireSession(previous, state);
+  }
   const bridge = await state.createBridge({
     env: input.config.env,
     ephemeral: !input.config.persist,
@@ -1326,7 +1331,9 @@ async function closeSession(
     try {
       await state.closeBridge(live.bridge);
     } finally {
-      state.sessions.delete(input.sessionId);
+      // A concurrent open may have replaced this session while its native close
+      // request was in flight; only remove the entry this operation tore down.
+      if (state.sessions.get(input.sessionId) === live) state.sessions.delete(input.sessionId);
       for (const child of live.children.values()) {
         if (child.opened && live.subsessionsEnabled && child.activeTurnId) {
           finishChildTurn(live, child, { state: "canceled" }, state.emit);

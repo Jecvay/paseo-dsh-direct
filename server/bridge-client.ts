@@ -34,7 +34,12 @@ function trackBridgeChild(child: ChildProcessWithoutNullStreams): void {
   bridgeExitHookInstalled = true;
   process.once("exit", () => {
     for (const tracked of liveBridgeChildren) {
-      if (tracked.exitCode === null && tracked.signalCode === null) tracked.kill("SIGKILL");
+      if (tracked.exitCode !== null || tracked.signalCode !== null) continue;
+      try {
+        tracked.kill("SIGKILL");
+      } catch {
+        // The child exited between the state check and the signal.
+      }
     }
   });
 }
