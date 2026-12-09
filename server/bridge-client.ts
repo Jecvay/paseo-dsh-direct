@@ -20,6 +20,26 @@ type Method = keyof BridgeMethods;
 type Notification = keyof BridgeNotifications;
 
 /**
+ * Bridge children that are still running. A single hook kills them when the host
+ * process exits without closing its providers first, so a crash does not leave
+ * detached `dsh` processes behind. (A hard kill of the host bypasses this; only
+ * a job object could cover that case.)
+ */
+const liveBridgeChildren = new Set<ChildProcessWithoutNullStreams>();
+let bridgeExitHookInstalled = false;
+
+function trackBridgeChild(child: ChildProcessWithoutNullStreams): void {
+  liveBridgeChildren.add(child);
+  if (bridgeExitHookInstalled) return;
+  bridgeExitHookInstalled = true;
+  process.once("exit", () => {
+    for (const tracked of liveBridgeChildren) {
+      if (tracked.exitCode === null && tracked.signalCode === null) tracked.kill("SIGKILL");
+    }
+  });
+}
+
+/**
  * Default deadline for one bridge request. `session.list` title folds decode a
  * whole session log per row, so callers list large histories with a wider
  * deadline instead of raising this for every method.
@@ -516,6 +536,7 @@ class JsonlBridgeClient implements DshBridge {
   ) {
     this.executable = launch.command;
     this.args = launch.args;
+    trackBridgeChild(child);
     this.exited = new Promise((resolve) => {
       this.resolveExited = resolve;
     });
@@ -531,6 +552,7 @@ class JsonlBridgeClient implements DshBridge {
       this.fail(error);
     });
     child.once("exit", (code, signal) => {
+      liveBridgeChildren.delete(child);
       const suffix = this.stderr.trim() ? `: ${this.stderr.trim()}` : "";
       this.fail(
         new Error(
@@ -540,6 +562,7 @@ class JsonlBridgeClient implements DshBridge {
       this.resolveExited();
     });
     child.once("close", () => {
+      liveBridgeChildren.delete(child);
       frames.flush();
       this.resolveExited();
     });

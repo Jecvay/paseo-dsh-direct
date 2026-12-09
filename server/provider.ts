@@ -288,27 +288,51 @@ function createConnection(
   const sessions = new Map<string, SessionState>();
   const pendingOpens = new Set<Promise<void>>();
   const openingBridges = new Set<DshBridge>();
+  const trackedBridges = new Set<DshBridge>();
   const bridgeClosures = new WeakMap<DshBridge, Promise<void>>();
   const cleanupErrors: unknown[] = [];
   let closed = false;
   let closePromise: Promise<void> | undefined;
+  let sweepTimer: ReturnType<typeof setInterval> | undefined;
   const closeBridge = (bridge: DshBridge): Promise<void> => {
     let closing = bridgeClosures.get(bridge);
     if (!closing) {
-      closing = Promise.resolve().then(() => bridge.close()).catch((error) => {
-        cleanupErrors.push(error);
-        throw error;
-      });
+      closing = Promise.resolve()
+        .then(() => bridge.close())
+        .catch((error) => {
+          cleanupErrors.push(error);
+          throw error;
+        })
+        .finally(() => trackedBridges.delete(bridge));
       bridgeClosures.set(bridge, closing);
     }
     return closing;
+  };
+  /**
+   * A bridge must be reachable from the discovery bridge, one of the registered
+   * sessions, or an open still in flight. Anything else has lost its owner (the
+   * session was replaced, a failed open, a dropped close) and its dsh child
+   * would otherwise live until the daemon exits.
+   */
+  const sweepUnreferencedBridges = (): void => {
+    if (closed) return;
+    const owned = new Set<DshBridge>([discoveryBridge]);
+    for (const session of sessions.values()) owned.add(session.bridge);
+    for (const bridge of openingBridges) owned.add(bridge);
+    for (const bridge of Array.from(trackedBridges)) {
+      if (owned.has(bridge)) continue;
+      console.error(
+        `[paseo-dsh-direct] closing unreferenced DSH bridge (${bridge.executable})`,
+      );
+      void closeBridge(bridge).catch(() => undefined);
+    }
   };
   const emit = (event: ProviderEvent) => {
     if (closed) return;
     for (const listener of listeners) listener(event);
   };
 
-  return {
+  const connection: ProviderConnection = {
     version: 1,
     capabilities,
     async send(input) {
@@ -325,7 +349,8 @@ function createConnection(
         if (closed) return;
         await dispatch(input, {
           discoveryBridge, createBridge, sessions, emit, capabilities, detectVersion, launchEnv,
-          openingBridges, closeBridge, isClosed: () => closed, streamCoalesce, jobsObserver,
+          openingBridges, trackedBridges, closeBridge,
+          isClosed: () => closed, streamCoalesce, jobsObserver,
         });
       }).catch((error) => failInput(input, error, emit)).finally(() => {
         if (operationSession) operationSession.pendingOperations -= 1;
@@ -342,7 +367,8 @@ function createConnection(
     close() {
       if (closePromise) return closePromise;
       closed = true;
-      const bridges = new Set([discoveryBridge, ...openingBridges]);
+      if (sweepTimer) clearInterval(sweepTimer);
+      const bridges = new Set([discoveryBridge, ...trackedBridges]);
       for (const session of sessions.values()) {
         session.closed = true;
         jobsObserver?.onSessionClosed(session.paseoId);
@@ -362,6 +388,11 @@ function createConnection(
       return closePromise;
     },
   };
+  // Cheap safety net for the ownership gaps that cannot be ruled out at the call
+  // site; a healthy connection owns every bridge it created, so this is silent.
+  sweepTimer = setInterval(sweepUnreferencedBridges, 60_000);
+  sweepTimer.unref?.();
+  return connection;
 }
 
 function listenToSessionBridge(
@@ -682,6 +713,8 @@ interface DispatchState {
   detectVersion: DetectVersion;
   launchEnv: Readonly<Record<string, string>> | undefined;
   openingBridges: Set<DshBridge>;
+  /** Every bridge this connection created, including ones a bug may have dropped from `sessions`. */
+  trackedBridges: Set<DshBridge>;
   closeBridge(bridge: DshBridge): Promise<void>;
   isClosed(): boolean;
   streamCoalesce: StreamCoalesceConfig;
@@ -773,12 +806,18 @@ async function openSession(
 ): Promise<void> {
   validateSessionConfig(input.config);
   const nativeId = persistenceId(input.persistence);
+  // A session whose bridge failed stays registered (it still answers the host's
+  // safety query), so a retry can arrive for the same id. Retire it before the
+  // new bridge takes over; otherwise the old child loses its only reference.
+  const previous = state.sessions.get(input.sessionId);
+  if (previous) await retireSession(previous, state);
   const bridge = await state.createBridge({
     env: input.config.env,
     ephemeral: !input.config.persist,
     mcpServers: bridgeMcpServers(input.config.mcpServers),
   });
   state.openingBridges.add(bridge);
+  state.trackedBridges.add(bridge);
   let session: SessionState | undefined;
   try {
     if (state.isClosed()) return;
@@ -863,14 +902,23 @@ async function openSession(
       state.jobsObserver?.onSessionClosed(session.paseoId);
       session.releaseBridgeListeners.forEach((release) => release());
       session.coalescer.dispose();
-      state.sessions.delete(input.sessionId);
+      if (state.sessions.get(input.sessionId) === session) {
+        state.sessions.delete(input.sessionId);
+      }
     }
     await state.closeBridge(bridge);
     throw error;
   } finally {
     state.openingBridges.delete(bridge);
     if (state.isClosed()) {
-      if (session) state.jobsObserver?.onSessionClosed(session.paseoId);
+      if (session && state.sessions.get(session.paseoId) === session) {
+        state.sessions.delete(session.paseoId);
+        state.jobsObserver?.onSessionClosed(session.paseoId);
+        session.releaseBridgeListeners.forEach((release) => release());
+        session.coalescer.dispose();
+      } else if (session) {
+        session.coalescer.dispose();
+      }
       await state.closeBridge(bridge);
     }
   }
@@ -1203,6 +1251,17 @@ async function canStopRuntime(
   state: DispatchState,
 ): Promise<void> {
   const session = requireSession(state.sessions, input.sessionId);
+  // A failed or already-torn-down session must not keep its runtime pinned: the
+  // host asks before closing it, and only a live bridge can still have work.
+  if (session.closed) {
+    state.emit({
+      type: "session.can_stop_runtime",
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      canStop: true,
+    });
+    return;
+  }
   if (!isProviderSessionIdle(session)) {
     state.emit({
       type: "session.can_stop_runtime",
@@ -1251,32 +1310,56 @@ async function closeSession(
   input: Extract<ProviderInput, { type: "session.close" }>,
   state: DispatchState,
 ): Promise<void> {
-  const session = requireSession(state.sessions, input.sessionId);
-  for (const permissionId of session.pendingInteractions.keys()) {
-    state.emit({ type: "session.permission_resolved", sessionId: session.paseoId, permissionId });
+  const live = requireSession(state.sessions, input.sessionId);
+  const wasClosed = live.closed;
+  for (const permissionId of live.pendingInteractions.keys()) {
+    state.emit({ type: "session.permission_resolved", sessionId: live.paseoId, permissionId });
   }
-  session.pendingInteractions.clear();
-  session.closed = true;
-  state.jobsObserver?.onSessionClosed(session.paseoId);
-  session.releaseBridgeListeners.forEach((release) => release());
-  flushAndDisposeSessionCoalescer(session);
+  live.pendingInteractions.clear();
+  live.closed = true;
+  state.jobsObserver?.onSessionClosed(live.paseoId);
+  live.releaseBridgeListeners.forEach((release) => release());
+  flushAndDisposeSessionCoalescer(live);
   try {
-    await session.bridge.request("session.close", { sessionId: session.nativeId });
+    if (!wasClosed) await live.bridge.request("session.close", { sessionId: live.nativeId });
   } finally {
     try {
-      await session.bridge.close();
+      await state.closeBridge(live.bridge);
     } finally {
       state.sessions.delete(input.sessionId);
-      for (const child of session.children.values()) {
-        if (child.opened && session.subsessionsEnabled && child.activeTurnId) {
-          finishChildTurn(session, child, { state: "canceled" }, state.emit);
+      for (const child of live.children.values()) {
+        if (child.opened && live.subsessionsEnabled && child.activeTurnId) {
+          finishChildTurn(live, child, { state: "canceled" }, state.emit);
         }
       }
-      if (session.activeTurnId) finishTurn(session, { state: "canceled" }, state.emit);
+      if (live.activeTurnId) finishTurn(live, { state: "canceled" }, state.emit);
       state.emit({ type: "session.closed", sessionId: input.sessionId });
     }
   }
   state.emit({ type: "request.completed", requestId: input.requestId });
+}
+
+/**
+ * Drops a session that a new open is replacing. The host still holds the session
+ * id, so this stays silent: no `session.closed`, only the bridge teardown.
+ */
+async function retireSession(session: SessionState, state: DispatchState): Promise<void> {
+  if (state.sessions.get(session.paseoId) === session) {
+    state.sessions.delete(session.paseoId);
+  }
+  if (session.closed) {
+    await state.closeBridge(session.bridge).catch(() => undefined);
+    return;
+  }
+  session.closed = true;
+  state.jobsObserver?.onSessionClosed(session.paseoId);
+  session.releaseBridgeListeners.forEach((release) => release());
+  flushAndDisposeSessionCoalescer(session);
+  for (const permissionId of session.pendingInteractions.keys()) {
+    state.emit({ type: "session.permission_resolved", sessionId: session.paseoId, permissionId });
+  }
+  session.pendingInteractions.clear();
+  await state.closeBridge(session.bridge).catch(() => undefined);
 }
 
 function trimmedEnvValue(value: string | undefined): string | undefined {
@@ -1713,7 +1796,12 @@ function validateAdmission(
 ): void {
   requireProviderCapabilities(capabilities, input);
   if (input.type === "session.open") {
-    if (sessions.has(input.sessionId)) throw new Error(`Session already exists: ${input.sessionId}`);
+    // A session stays registered after its bridge fails so the host can still ask
+    // whether the runtime may stop; opening it again is how a failed agent recovers.
+    const existing = sessions.get(input.sessionId);
+    if (existing && !existing.closed) {
+      throw new Error(`Session already exists: ${input.sessionId}`);
+    }
     return;
   }
   if (input.type === "session.can_stop_runtime") return;

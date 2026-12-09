@@ -207,6 +207,40 @@ describe("dsh provider", () => {
     await connection.close();
   });
 
+  it("lets a failed session open again and answer the safety query", async () => {
+    const bridge = new FakeBridge();
+    const { connection, events } = await openSession(bridge, [
+      "session.persistence",
+      "session.can_stop_runtime",
+    ]);
+    bridge.fail(new Error("bridge went away"));
+    await tick();
+    await tick();
+
+    await connection.send({
+      type: "session.can_stop_runtime",
+      requestId: "stop-1",
+      sessionId: "paseo-1",
+    });
+    await tick();
+    assert.equal(
+      events.find((event) => event.type === "session.can_stop_runtime")?.canStop,
+      true,
+    );
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open-2",
+      sessionId: "paseo-1",
+      history: "skip",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+    });
+    await tick();
+    await tick();
+    assert.equal(events.filter((event) => event.type === "session.opened").length, 2);
+    await connection.close();
+  });
+
   it("forwards the import list window to the bridge and maps the rows", async () => {
     const bridge = new FakeBridge();
     bridge.listedSessions = [
