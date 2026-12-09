@@ -56,6 +56,10 @@ class FakeBridge implements DshBridge {
   closeEntered?: () => void;
   /** Close rejects the in-flight `session.close`, like the real bridge shutdown path. */
   closeRejectsPending = false;
+  /** When set, `close()` waits on it, like the real shutdown/kill path. */
+  bridgeCloseGate?: Promise<void>;
+  /** Called when `close()` starts waiting on `bridgeCloseGate`. */
+  bridgeCloseEntered?: () => void;
   /** Simulate a prompt RPC that fails after DSH already started a turn. */
   promptFailsAfterStart = false;
   closeCount = 0;
@@ -179,6 +183,8 @@ class FakeBridge implements DshBridge {
       this.closeFailure = new Error("bridge exited before session.close");
       this.fail(this.closeFailure);
     }
+    this.bridgeCloseEntered?.();
+    if (this.bridgeCloseGate) await this.bridgeCloseGate;
   }
 
   fail(error: Error): void {
@@ -324,21 +330,27 @@ describe("dsh provider", () => {
     const first = sessionBridges[0];
     const closeGate = deferred<void>();
     const closeEntered = deferred<void>();
+    const bridgeCloseGate = deferred<void>();
+    const bridgeCloseEntered = deferred<void>();
     first.closeGate = closeGate.promise;
     first.closeEntered = () => closeEntered.resolve();
     first.closeRejectsPending = true;
+    first.bridgeCloseGate = bridgeCloseGate.promise;
+    first.bridgeCloseEntered = () => bridgeCloseEntered.resolve();
     await connection.send({ type: "session.close", requestId: "close-1", sessionId: "paseo-1" });
     await closeEntered.promise;
     assert.equal(sessionBridges.length, 1);
 
     await connection.send({ ...open, requestId: "open-2" });
+    await bridgeCloseEntered.promise;
+    assert.equal(sessionBridges.length, 1);
+    closeGate.resolve();
+    await tick();
+    bridgeCloseGate.resolve();
     await tick();
     await tick();
     assert.equal(sessionBridges.length, 2);
     const second = sessionBridges[1];
-    closeGate.resolve();
-    await tick();
-    await tick();
 
     assert.equal(first.closeCount, 1);
     assert.equal(second.closeCount, 0);

@@ -1289,7 +1289,7 @@ async function closeSession(
   closing.releaseBridgeListeners.forEach((release) => release());
   flushAndDisposeSessionCoalescer(closing);
   let failure: unknown;
-  let replaced = false;
+  let ownedAtCleanup = false;
   try {
     if (!wasClosed) {
       try {
@@ -1299,10 +1299,6 @@ async function closeSession(
       }
     }
   } finally {
-    // A concurrent open may have replaced this session while its native close
-    // request was in flight. The replacement owns this id now; do not delete it
-    // or report the old session as closed.
-    replaced = state.sessions.get(input.sessionId) !== closing;
     try {
       await state.closeBridge(closing.bridge);
     } catch (error) {
@@ -1310,7 +1306,11 @@ async function closeSession(
       // turn a later close acknowledgement into a retryable request failure.
       if (!wasClosed) failure ??= error;
     } finally {
-      if (!replaced) {
+      // A concurrent open may have replaced this session while its native close
+      // or bridge close was in flight. Check after the await: the replacement owns
+      // this id now, so do not delete it or report the old session as closed.
+      ownedAtCleanup = state.sessions.get(input.sessionId) === closing;
+      if (ownedAtCleanup) {
         state.sessions.delete(input.sessionId);
         for (const child of closing.children.values()) {
           if (child.opened && closing.subsessionsEnabled && child.activeTurnId) {
@@ -1322,9 +1322,9 @@ async function closeSession(
       }
     }
   }
-  // The replacement owns this id, so the old native close was superseded; report
-  // the request as completed instead of asking the host to retry it.
-  if (failure !== undefined && !replaced) throw failure;
+  // The replacement owns this id, so the old close was superseded; report the
+  // request as completed instead of asking the host to retry it.
+  if (failure !== undefined && ownedAtCleanup) throw failure;
   state.emit({ type: "request.completed", requestId: input.requestId });
 }
 
