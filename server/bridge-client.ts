@@ -20,28 +20,23 @@ type Method = keyof BridgeMethods;
 type Notification = keyof BridgeNotifications;
 
 /**
- * Bridge children that are still running. A single hook kills them when the host
- * process exits without closing its providers first, so a crash does not leave
- * detached `dsh` processes behind. (A hard kill of the host bypasses this; only
- * a job object could cover that case.)
+ * Bridge children that are still running. The exit hook kills them when the
+ * plugin worker exits through Node's normal exit path (process.exit or an
+ * uncaught exception), so a crashed worker does not leave detached `dsh`
+ * children behind. Hard kills bypass JavaScript; those rely on the bridge
+ * seeing stdin EOF. Only bridge children are tracked; startup probes are
+ * bounded by the caller's abort signal instead.
  */
 const liveBridgeChildren = new Set<ChildProcessWithoutNullStreams>();
-let bridgeExitHookInstalled = false;
+
+process.once("exit", () => {
+  for (const tracked of liveBridgeChildren) {
+    if (tracked.exitCode === null && tracked.signalCode === null) tracked.kill("SIGKILL");
+  }
+});
 
 function trackBridgeChild(child: ChildProcessWithoutNullStreams): void {
   liveBridgeChildren.add(child);
-  if (bridgeExitHookInstalled) return;
-  bridgeExitHookInstalled = true;
-  process.once("exit", () => {
-    for (const tracked of liveBridgeChildren) {
-      if (tracked.exitCode !== null || tracked.signalCode !== null) continue;
-      try {
-        tracked.kill("SIGKILL");
-      } catch {
-        // The child exited between the state check and the signal.
-      }
-    }
-  });
 }
 
 /**
