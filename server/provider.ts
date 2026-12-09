@@ -1288,16 +1288,29 @@ async function closeSession(
   state.jobsObserver?.onSessionClosed(closing.paseoId);
   closing.releaseBridgeListeners.forEach((release) => release());
   flushAndDisposeSessionCoalescer(closing);
+  let failure: unknown;
+  let replaced = false;
   try {
-    if (!wasClosed) await closing.bridge.request("session.close", { sessionId: closing.nativeId });
+    if (!wasClosed) {
+      try {
+        await closing.bridge.request("session.close", { sessionId: closing.nativeId });
+      } catch (error) {
+        failure = error;
+      }
+    }
   } finally {
+    // A concurrent open may have replaced this session while its native close
+    // request was in flight. The replacement owns this id now; do not delete it
+    // or report the old session as closed.
+    replaced = state.sessions.get(input.sessionId) !== closing;
     try {
       await state.closeBridge(closing.bridge);
+    } catch (error) {
+      // A failed session's bridge is already dead; its close failure must not
+      // turn a later close acknowledgement into a retryable request failure.
+      if (!wasClosed) failure ??= error;
     } finally {
-      // A concurrent open may have replaced this session while its native close
-      // request was in flight. The replacement owns this id now; do not delete it
-      // or report the old session as closed.
-      if (state.sessions.get(input.sessionId) === closing) {
+      if (!replaced) {
         state.sessions.delete(input.sessionId);
         for (const child of closing.children.values()) {
           if (child.opened && closing.subsessionsEnabled && child.activeTurnId) {
@@ -1309,6 +1322,9 @@ async function closeSession(
       }
     }
   }
+  // The replacement owns this id, so the old native close was superseded; report
+  // the request as completed instead of asking the host to retry it.
+  if (failure !== undefined && !replaced) throw failure;
   state.emit({ type: "request.completed", requestId: input.requestId });
 }
 

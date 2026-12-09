@@ -54,12 +54,15 @@ class FakeBridge implements DshBridge {
   closeGate?: Promise<void>;
   /** Called when `session.close` starts waiting on `closeGate`. */
   closeEntered?: () => void;
+  /** Close rejects the in-flight `session.close`, like the real bridge shutdown path. */
+  closeRejectsPending = false;
   /** Simulate a prompt RPC that fails after DSH already started a turn. */
   promptFailsAfterStart = false;
   closeCount = 0;
   private listeners = new Map<string, Set<(params: unknown) => void>>();
   private failureListeners = new Set<(error: Error) => void>();
   private terminalError: Error | undefined;
+  private closeFailure: Error | undefined;
 
   constructor(
     private readonly failures: ReadonlySet<keyof BridgeMethods> = new Set(),
@@ -76,6 +79,7 @@ class FakeBridge implements DshBridge {
     if (method === "session.close") {
       this.closeEntered?.();
       if (this.closeGate) await this.closeGate;
+      if (this.closeFailure) throw this.closeFailure;
     }
     if (method === "session.open") {
       const open = params as BridgeMethods["session.open"]["params"];
@@ -171,6 +175,10 @@ class FakeBridge implements DshBridge {
 
   async close(): Promise<void> {
     this.closeCount += 1;
+    if (this.closeRejectsPending) {
+      this.closeFailure = new Error("bridge exited before session.close");
+      this.fail(this.closeFailure);
+    }
   }
 
   fail(error: Error): void {
@@ -318,6 +326,7 @@ describe("dsh provider", () => {
     const closeEntered = deferred<void>();
     first.closeGate = closeGate.promise;
     first.closeEntered = () => closeEntered.resolve();
+    first.closeRejectsPending = true;
     await connection.send({ type: "session.close", requestId: "close-1", sessionId: "paseo-1" });
     await closeEntered.promise;
     assert.equal(sessionBridges.length, 1);

@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" role="img" aria-labelledby="title desc">
+  <title id="title">Issue 116 修改图解：失去所有者的 DSH 子进程会被回收</title>
+  <desc id="desc">上半部分是原来的问题（修复前）：会话 bridge 被替换、故障或关闭后从会话表里消失，连接关闭只处理当时还在表里的 bridge，dsh 子进程就会活到 daemon 退出；失败会话还因为 closed=true 永远回答不可停并被拒绝重开。中间是修复路径：创建 bridge 时登记到连接，常见退出路径都会清理，故障会话可以直接回答可停并在重开时先收旧 bridge；并发打开和晚到的关闭按会话身份判断，不会误删新会话；插件 worker 退出时统一杀掉仍在运行的 bridge 子进程。底部是验证情况（候选）：类型检查、378 项测试、构建、生成物、打包、笔记与文档门禁通过；真实 Windows Paseo/DSH 环境尚未复测，候选尚未合并或发布。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536277"/></marker>
+    <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
+    <marker id="good-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#226c59"/></marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", "WenQuanYi Zen Hei", sans-serif; fill: #203043; }
+      .title { font-size: 42px; font-weight: 700; }
+      .subtitle { font-size: 22px; fill: #536277; }
+      .section { font-size: 28px; font-weight: 700; }
+      .node { font-size: 23px; font-weight: 600; text-anchor: middle; }
+      .small { font-size: 18px; fill: #536277; text-anchor: middle; }
+      .left { text-anchor: start; }
+      .label { font-size: 20px; fill: #536277; }
+      .line { fill: none; stroke: #536277; stroke-width: 4; marker-end: url(#arrow); }
+      .bad { fill: none; stroke: #b7513e; stroke-width: 4; marker-end: url(#bad-arrow); }
+      .good { fill: none; stroke: #226c59; stroke-width: 4; marker-end: url(#good-arrow); }
+    </style>
+  </defs>
+  <rect width="1600" height="1040" fill="#f6f7f9"/>
+  <text class="title" x="55" y="64">#116 · 残留的 dsh 子进程会被清理，失败会话可以重开</text>
+  <text class="subtitle" x="57" y="102">失败会话可以重新打开 · 连接关闭会清理它创建过的 dsh 子进程 · 插件进程退出不再留下子进程</text>
+
+  <rect x="45" y="126" width="1510" height="330" rx="22" fill="#ffffff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="75" y="172">原来的问题（修复前）</text>
+
+  <text class="label" x="78" y="204">一、旧连接被覆盖后，就没有人再关它</text>
+  <rect x="75" y="218" width="265" height="82" rx="14" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="node" x="207" y="254">会话重开 / 出错 / 关闭</text>
+  <text class="small" x="207" y="282">旧连接被覆盖或已断开</text>
+  <path class="bad" d="M348 259 H400"/>
+  <rect x="408" y="218" width="280" height="82" rx="14" fill="#fff1eb" stroke="#b7513e" stroke-width="3"/>
+  <text class="node" x="548" y="254">会话表里找不到它</text>
+  <text class="small" x="548" y="282">子进程还在跑，但没人管理</text>
+  <path class="bad" d="M696 259 H748"/>
+  <rect x="756" y="218" width="350" height="82" rx="14" fill="#fff1eb" stroke="#b7513e" stroke-width="3"/>
+  <text class="node" x="931" y="254">关闭连接时只关表里的连接</text>
+  <text class="small" x="921" y="282">被覆盖的旧连接永远轮不到</text>
+  <path class="bad" d="M1094 259 H1146"/>
+  <rect x="1154" y="218" width="365" height="82" rx="14" fill="#fbe3dc" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="1336" y="254">子进程一直活到 daemon 退出</text>
+  <text class="small" x="1336" y="282">一天 11–15 个，合计约 3 GB</text>
+
+  <text class="label" x="78" y="344">二、失败会话停不掉，也重开不了</text>
+  <rect x="75" y="358" width="310" height="76" rx="12" fill="#fff1eb" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="230" y="391">已标记关闭，但仍在表里</text>
+  <text class="small" x="230" y="416">旧连接已经断开</text>
+  <path class="bad" d="M393 396 H433"/>
+  <rect x="433" y="358" width="355" height="76" rx="12" fill="#fff1eb" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="610" y="391">问它能否停止，永远回答不能</text>
+  <text class="small" x="610" y="416">Paseo 的空闲回收轮不到它</text>
+  <path class="bad" d="M796 396 H836"/>
+  <rect x="836" y="358" width="340" height="76" rx="12" fill="#fff1eb" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="1006" y="391">重开同一个会话被拒绝</text>
+  <text class="small" x="1006" y="416">agent 卡住，只能重启 daemon</text>
+  <path class="bad" d="M1184 396 H1224"/>
+  <rect x="1224" y="358" width="326" height="76" rx="12" fill="#fbe3dc" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="1387" y="391">进程退出时没有清理兜底</text>
+  <text class="small" x="1387" y="416">Windows 父进程退出不清理子进程</text>
+
+  <rect x="45" y="480" width="1510" height="310" rx="22" fill="#ffffff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="75" y="526">候选修复后的路径（尚未发布）</text>
+
+  <rect x="75" y="544" width="300" height="84" rx="14" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="node" x="225" y="580">创建时登记到所属连接</text>
+  <text class="small" x="225" y="608">连接记得自己创建过哪些子进程</text>
+  <path class="good" d="M383 586 H435"/>
+  <rect x="443" y="544" width="310" height="84" rx="14" fill="#e8f5ef" stroke="#226c59" stroke-width="3"/>
+  <text class="node" x="598" y="580">常见退出路径都会清理</text>
+  <text class="small" x="598" y="608">失败、重开、正常关闭都会清理</text>
+  <path class="good" d="M761 586 H813"/>
+  <rect x="821" y="544" width="320" height="84" rx="14" fill="#dff3e9" stroke="#226c59" stroke-width="4"/>
+  <text class="node" x="981" y="580">连接关闭时清理全部子进程</text>
+  <text class="small" x="981" y="608">不再只看会话表当时还剩谁</text>
+  <path class="good" d="M1149 586 H1201"/>
+  <rect x="1209" y="544" width="310" height="84" rx="14" fill="#dff3e9" stroke="#226c59" stroke-width="3"/>
+  <text class="node" x="1364" y="580">插件进程退出时结束子进程</text>
+  <text class="small" x="1364" y="608">宿主被强制结束时无法保证清理</text>
+
+  <rect x="75" y="650" width="460" height="112" rx="12" fill="#f3f8f5" stroke="#bcd9cd" stroke-width="2"/>
+  <text class="label" x="95" y="678">失败会话</text>
+  <text class="small left" x="95" y="704">问能否停止时回答“能”，让 Paseo 回收运行时</text>
+  <text class="small left" x="95" y="730">重开时先关旧连接，再建新连接</text>
+  <text class="small left" x="95" y="752">关闭请求不再发给已经断开的旧连接</text>
+
+  <rect x="555" y="650" width="460" height="112" rx="12" fill="#f3f8f5" stroke="#bcd9cd" stroke-width="2"/>
+  <text class="label" x="575" y="678">同时打开 / 关闭晚到</text>
+  <text class="small left" x="575" y="704">同一 id 只保留先打开的那个</text>
+  <text class="small left" x="575" y="730">另一个关掉自己的连接</text>
+  <text class="small left" x="575" y="752">旧关闭晚到，不删新会话、不误报关闭</text>
+
+  <rect x="1035" y="650" width="485" height="112" rx="12" fill="#f3f8f5" stroke="#bcd9cd" stroke-width="2"/>
+  <text class="label" x="1055" y="678">正常路径</text>
+  <text class="small left" x="1055" y="704">打开、发消息、关闭的行为不变</text>
+  <text class="small left" x="1055" y="730">不提高 Paseo 或 DSH 的最低版本</text>
+  <text class="small left" x="1055" y="752">不改协议、不加配置项</text>
+
+  <rect x="45" y="814" width="1510" height="86" rx="22" fill="#ffffff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="75" y="852">合并发布后你会得到什么</text>
+  <text class="small left" x="75" y="880">重开、会话失败和 daemon 正常退出时，不再留下没人管理的 dsh 子进程；出错的 agent 不用重启 daemon 就能重新打开。</text>
+
+  <rect x="45" y="914" width="1510" height="96" rx="22" fill="#ffffff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="75" y="950">验证情况（候选）</text>
+  <rect x="75" y="958" width="850" height="44" rx="8" fill="#e8f5ef" stroke="#226c59" stroke-width="2"/>
+  <text class="small left" x="90" y="976">已通过：类型检查 · 378 项测试（375 通过，3 项因环境跳过）</text>
+  <text class="small left" x="90" y="994">构建 · 构建产物 · 打包 · 文档检查通过</text>
+  <rect x="935" y="958" width="585" height="44" rx="8" fill="#fff8e6" stroke="#b8862f" stroke-width="2"/>
+  <text class="small left" x="950" y="976">尚未验证：真实 Windows Paseo/DSH 环境复测</text>
+  <text class="small left" x="950" y="994">候选未合并、未发布；计划随 0.2.31 发布</text>
+</svg>
