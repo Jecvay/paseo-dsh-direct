@@ -12,7 +12,7 @@ Status: implemented
   - 插件离不开的宿主能力在旧版本里不存在。
   - 插件的核心展示在旧版本上会导致安装失败。
   
-  提高之前，先在旧版本的 daemon 源码或实测里确认确实不行。当前下限 `>=0.11.0` 属于第二种：清单的 `name` 与 `icon` 是插件在 Paseo 里的名字和图标，Paseo 0.8 至 0.10 的清单校验遇到这两个字段会拒绝安装（[0.11 下限的决策](../architecture/2026-10-10-raise-paseo-floor-to-0-11-for-name-icon.md)）。
+  提高之前，先在旧版本的 daemon 源码或实测里确认确实不行。[0.3 线的 0.16 下限](../architecture/2026-12-13-dsh-03-paseo-016.md)属于第一种。0.2 线的 `>=0.11.0` 属于第二种：清单的 `name` 与 `icon` 是插件在 Paseo 里的名字和图标，Paseo 0.8 至 0.10 的清单校验遇到这两个字段会拒绝安装（[0.11 下限的决策](../architecture/2026-10-10-raise-paseo-floor-to-0-11-for-name-icon.md)）。
 - **新用到的宿主能力在旧宿主上要能降级**：只用来锦上添花的能力（如 `command`、`status()`、`launch`、`session.usage`）不构成提高下限的理由。
 - **dsh** 不设线内下限：
   - 插件 `major.minor` 跟随 dsh 线（[版本线决策](../architecture/2026-09-28-version-line-follows-dsh.md)），线不一致只警告不拦截。

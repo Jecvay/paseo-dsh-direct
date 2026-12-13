@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { createServer, type Server } from "node:http";
 
 // All model and MCP traffic is served on loopback; no real model credentials are used.
@@ -67,4 +69,33 @@ export default function(server) {
   return () => {};
 }
 `;
+}
+
+/** Both Daemon scenarios run the same DSH profile against the loopback model. */
+export async function writeFixtureProfile(profile: string, url: string) {
+  await writeFile(path.join(profile, "package.json"), JSON.stringify({ private: true, dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } } }));
+  await writeFile(path.join(profile, "cordis.yml"), "[]\n");
+  await writeFile(path.join(profile, "cordis.patch.yml"), `- id: llm-pi-ai
+  config:
+    providers:
+      fixture:
+        api: openai-completions
+        apiKeyEnv: PASEO_HOST_FIXTURE_KEY
+        baseURL: ${url}/v1
+        models:
+          - id: fixture
+            name: Fixture
+            contextWindow: 131072
+            maxTokens: 4096
+            input: [text]
+            reasoningEfforts: false
+- id: agent-default-model
+  config: { provider: fixture, model: fixture }
+- id: session-title-llm
+  disabled: true
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+`);
 }

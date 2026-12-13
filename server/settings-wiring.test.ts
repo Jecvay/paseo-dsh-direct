@@ -60,7 +60,7 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
   let revision = "host-0";
   let writes = 0;
   let provider: ProviderRegistration | undefined;
-  type Handler = (_input: Record<string, never>, context: { paseo: typeof paseo }) => Promise<SubagentSettingsView>;
+  type Handler = (...args: unknown[]) => unknown;
   const handlers = new Map<string, Handler>();
   const discovery: string[] = [];
   const paseo = { providers: {
@@ -148,6 +148,7 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
   } as unknown as PluginServerContext);
   assert.ok(provider);
   return {
+    handlers,
     launches, warnings, reads, discovery, settings, hostProcess, exits, exited, launched,
     releaseLaunch: () => releaseLaunch(),
     async connect() {
@@ -156,7 +157,7 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
     async readSubagents() {
       const handler = handlers.get("subagent-settings.read");
       assert.ok(handler, "the real entry must register readSubagentSettings");
-      return handler({}, { paseo });
+      return handler({}, { paseo }) as Promise<SubagentSettingsView>;
     },
     async save(next: DshSettingsValues) {
       const current = await settings.read();
@@ -294,70 +295,20 @@ test("a connection that resolves during shutdown is closed before the worker exi
   assert.deepEqual(f.exits, [0]);
 });
 
-test("server entry loads without defineSubscription on Paseo 0.11-0.15 and registers job subscriptions on 0.16+", async () => {
-  const externalized = await build({
-    entryPoints: [path.join(root, "index.server.ts")],
-    bundle: true,
-    write: false,
-    platform: "node",
-    format: "cjs",
-    external: ["@getpaseo/plugin", "@getpaseo/plugin/*", "zod"],
-  });
-  const code = externalized.outputFiles[0].text;
-  const realPlugin = require("@getpaseo/plugin") as Record<string, unknown>;
-
-  for (const supportsSubscriptions of [false, true]) {
-    const pluginFacade = supportsSubscriptions
-      ? realPlugin
-      : { defineRpc: realPlugin.defineRpc, defineSettings: realPlugin.defineSettings };
-    const customRequire = (specifier: string) =>
-      specifier === "@getpaseo/plugin" ? pluginFacade : require(specifier);
-    const mod = { exports: {} as { default: (server: PluginServerContext) => () => Promise<void> } };
-    const hostProcess = Object.assign(new EventEmitter(), {
-      env: {},
-      platform: "linux",
-      stderr: Object.assign(new EventEmitter(), { write: () => true }),
-      exit: () => undefined,
-    });
-    const evaluate = new Function("require", "module", "exports", "process", code);
-    evaluate(customRequire, mod, mod.exports, hostProcess);
-
-    const registeredHandlers = new Map<string, (...args: unknown[]) => unknown>();
-    const dispose = mod.exports.default({
-      registerSettings: () => ({ read: async () => ({ status: "ready", values: {}, revision: "0" }) }),
-      registerProvider: () => undefined,
-      handle(contract: { name: string }, handler: (...args: unknown[]) => unknown) {
-        registeredHandlers.set(contract.name, handler);
-      },
-    } as unknown as PluginServerContext);
-
-    assert.equal(registeredHandlers.has("dsh.jobs.stop"), true);
-    assert.equal(registeredHandlers.has("dsh.jobs.summaries"), supportsSubscriptions);
-    assert.equal(registeredHandlers.has("dsh.jobs.agent"), supportsSubscriptions);
-    assert.equal(registeredHandlers.has("dsh.jobs.output"), supportsSubscriptions);
-    if (supportsSubscriptions) {
-      const abort = new AbortController();
-      const subContext = { push: async () => undefined, signal: abort.signal };
-      assert.equal(
-        registeredHandlers.get("dsh.jobs.summaries")!({}, subContext),
-        undefined,
-        "summaries handler must return synchronously so Paseo keeps it open",
-      );
-      assert.equal(
-        registeredHandlers.get("dsh.jobs.agent")!({ agentId: "a-1" }, subContext),
-        undefined,
-        "agent handler must return synchronously so Paseo keeps it open",
-      );
-      assert.equal(
-        registeredHandlers.get("dsh.jobs.output")!(
-          { agentId: "a-1", runtimeId: "rt-1", jobId: "bash-1" },
-          subContext,
-        ),
-        undefined,
-        "output handler must return synchronously so Paseo keeps it open",
-      );
-      abort.abort();
-    }
-    await dispose();
+test("job subscription handlers stay open until the host aborts", async (t) => {
+  const f = await fixture({});
+  t.after(() => f.dispose());
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const context = { push: async () => undefined, signal: abort.signal };
+  assert.ok(f.handlers.has("dsh.jobs.stop"));
+  for (const [name, input] of [
+    ["dsh.jobs.summaries", {}],
+    ["dsh.jobs.agent", { agentId: "a-1" }],
+    ["dsh.jobs.output", { agentId: "a-1", runtimeId: "rt-1", jobId: "bash-1" }],
+  ] as const) {
+    const handler = f.handlers.get(name);
+    assert.ok(handler);
+    assert.equal(handler(input, context), undefined, name);
   }
 });

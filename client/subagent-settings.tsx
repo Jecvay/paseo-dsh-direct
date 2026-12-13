@@ -182,7 +182,7 @@ export default function SubagentSettings({ theme, launchRevision, launchSaving }
       <SettingsSection theme={theme} title="Model selection">
         <SettingsSwitch
           label="Use selected models"
-          hint="Turn off to use the profile’s default behavior"
+          hint="Allow agents to choose a model when delegating"
           value={selection.enabled}
           onValueChange={(enabled) => edit({ ...selection, enabled })}
           disabled={busy || !view.supported}
@@ -228,7 +228,7 @@ export default function SubagentSettings({ theme, launchRevision, launchSaving }
       <SettingsSection theme={theme} title="Changes">
         <SettingsAction
           label={save.isSuccess ? "Settings saved" : "Save selection"}
-          hint="Applies to new sessions"
+          hint="DSH checks the profile’s model selection when an agent delegates"
           error={saveError}
           actionLabel={save.isPending ? "Saving" : "Save"}
           onPress={() => {

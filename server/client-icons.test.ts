@@ -7,7 +7,7 @@ import { SETTINGS_SCREEN_ICON } from "../shared/settings.js";
 
 // Copied from the names Paseo accepts: exports of `lucide-react-native`, matched by exact
 // PascalCase name (packages/app/src/plugins/icons.ts, `findLucideIcon` in getpaseo/paseo).
-// Keep only names present in Paseo 0.11.0 and later.
+// Keep only names present in Paseo 0.16.0 and later.
 const PASEO_ICON_ALLOWLIST = ["Settings", "Terminal", "File", "CircleDot"];
 
 function clientSourceFiles(): string[] {

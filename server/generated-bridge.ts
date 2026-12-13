@@ -97,7 +97,7 @@ var SubagentSettings = class {
       throw new Error("Invalid DSH settings revision");
     const raw = entry.options.config ?? {};
     const config = record(raw);
-    const initialized = Object.hasOwn(config, "enabled") || Object.hasOwn(config, "allowedModels");
+    const initialized = ["enabled", "allowedModels", "defaultModel"].some((key) => Object.hasOwn(config, key));
     const selection2 = validateSelection(descriptor.value);
     const revision = createHash("sha256").update(JSON.stringify(canonical({
       profile: this.profile,
@@ -284,7 +284,7 @@ async function canStopSessionRuntime(input) {
     const jobs = input.ctx.get("jobs");
     const goals = input.ctx.get("goals");
     const schedule = input.ctx.get("schedule");
-    if (!agents || typeof agents.get !== "function" || typeof agents.list !== "function" || !jobs || typeof jobs.list !== "function" || goals && typeof goals.get !== "function" || schedule && typeof schedule.catalog !== "function" && typeof schedule.list !== "function") {
+    if (!agents || typeof agents.get !== "function" || typeof agents.list !== "function" || !jobs || typeof jobs.list !== "function" || goals && typeof goals.get !== "function") {
       return false;
     }
     let scheduleChanged = false;
@@ -300,8 +300,9 @@ async function canStopSessionRuntime(input) {
     };
     const liveAgents = readAgents();
     if (liveAgents.length === 0 || !await areAgentsQuiescent(liveAgents)) return false;
-    if (schedule && await hasActiveSchedules(schedule, liveAgents)) {
-      return false;
+    if (schedule) {
+      const entries = await schedule.catalog?.();
+      if (!Array.isArray(entries) || !entries.every(isInactiveScheduleEntry)) return false;
     }
     if (!await areAgentsQuiescent(liveAgents)) return false;
     const currentAgents = readAgents();
@@ -343,20 +344,7 @@ function isInactiveScheduleEntry(entry) {
   if (entry.executionActive !== void 0 && entry.executionActive !== false) {
     return false;
   }
-  return entry.status === "paused" || entry.status === "ended" || entry.status === "inactive";
-}
-async function hasActiveSchedules(schedule, liveAgents) {
-  if (typeof schedule.catalog === "function") {
-    const entries = await schedule.catalog();
-    if (!Array.isArray(entries)) return true;
-    return entries.some((entry) => !isInactiveScheduleEntry(entry));
-  }
-  if (typeof schedule.list !== "function") return true;
-  for (const agent of liveAgents) {
-    const active = await schedule.list({ sessionId: String(agent.id) });
-    if (!Array.isArray(active) || active.length > 0) return true;
-  }
-  return false;
+  return entry.status === "paused" || entry.status === "ended";
 }
 function isAgentSynchronouslyIdle(agent) {
   if (agent.status !== "idle") return false;
@@ -525,6 +513,16 @@ async function materializeToolImages(ctx, dir, message) {
 }
 
 // server/dsh/service.ts
+function registeredMcpTool(servers, definition, name2) {
+  if (!name2.startsWith("mcp__") || name2.length > 64 || /_[0-9a-f]{12}$/u.test(name2)) return void 0;
+  for (const [server, handle] of servers) {
+    const prefix = \`mcp__\${server}__\`;
+    if (!name2.startsWith(prefix) || !handle.registers(definition)) continue;
+    const tool = name2.slice(prefix.length);
+    if (/^[A-Za-z0-9_-]+$/u.test(tool)) return { server, tool };
+  }
+  return void 0;
+}
 function nonempty(value, field) {
   if (typeof value !== "string" || !value.trim())
     throw new Error(\`\${field} must be a nonempty string\`);
@@ -542,23 +540,6 @@ function selection(input) {
     model: value.model,
     ...typeof value.reasoningEffort === "string" ? { reasoningEffort: value.reasoningEffort } : {}
   };
-}
-function savedModel(events) {
-  let pending;
-  let used;
-  for (const event of events) {
-    if (event.type === "model/selection")
-      pending = selection(event.data) ?? pending;
-    if (event.type !== "request/header") continue;
-    const header = record2(event.data.header);
-    const raw = selection(header.config);
-    if (raw) {
-      used = record2(header.adapterDefaults).reasoningEffort === true ? { provider: raw.provider, model: raw.model } : raw;
-      if (pending && JSON.stringify(raw) === JSON.stringify(pending))
-        pending = void 0;
-    }
-  }
-  return pending ?? used;
 }
 var REQUIRED_HOST_SURFACE = {
   agents: ["get", "create", "resume"],
@@ -597,7 +578,7 @@ var BRIDGE_JOB_STATUSES = /* @__PURE__ */ new Set([
   "failed"
 ]);
 var BridgeService = class {
-  constructor(ctx, notify, imagesDir, profile = "paseo", helpers) {
+  constructor(ctx, notify, imagesDir, profile = "paseo", helpers, mcpServers) {
     this.ctx = ctx;
     this.notify = notify;
     this.imagesDir = imagesDir;
@@ -606,7 +587,7 @@ var BridgeService = class {
     this.subagentSettings = new SubagentSettings(ctx, profile);
     this.subscriptions.push(
       ctx.on("session/created", (session) => {
-        if (session.header.parentSession) {
+        if (session.header.parentSession && session.header.origin !== "side") {
           const sessionId = String(session.id);
           const parentSessionId = String(session.header.parentSession);
           this.parent.set(sessionId, parentSessionId);
@@ -663,6 +644,7 @@ var BridgeService = class {
           }
         }
         const steerClientMessageId = event.type === "user/message" ? this.takeSteerCorrelation(sessionId, record2(event.data).id) : void 0;
+        if (event.type === "turn/end") this.publishUsage(session);
         if (event.type !== "tool/result") {
           notify("session.event", {
             sessionId,
@@ -713,11 +695,32 @@ var BridgeService = class {
         })
       );
     }
+    const awaitingApproval = /* @__PURE__ */ new WeakMap();
+    if (mcpServers?.size) {
+      this.subscriptions.push(ctx.on("tools/pre-execute", async (exec, next) => {
+        const { agent, definition, name: name2, callId, signal } = exec;
+        if (!agent || !definition || !this.rootFor(agent)) return next();
+        const mcp = registeredMcpTool(mcpServers, definition, name2);
+        if (!mcp) return next();
+        this.notify("session.mcp_tool", { sessionId: String(agent.id), callId, name: name2, mcp });
+        const decision = await next();
+        if (decision.kind === "ask") {
+          const calls = awaitingApproval.get(signal) ?? /* @__PURE__ */ new Map();
+          calls.set(callId, { agent, name: name2, mcp });
+          awaitingApproval.set(signal, calls);
+        }
+        return decision;
+      }, { prepend: true }));
+    }
     this.subscriptions.push(
       ctx.on("approval/request", (request, next) => {
         const sessionId = this.rootFor(request.agent);
         if (!sessionId) return next();
-        if (this.preapproved.get(sessionId)?.has(request.toolName))
+        const calls = request.signal && awaitingApproval.get(request.signal);
+        const call = request.callId ? calls?.get(request.callId) : void 0;
+        const mcp = call?.agent === request.agent && call.name === request.toolName ? call.mcp : void 0;
+        if (mcp && request.callId) calls?.delete(request.callId);
+        if (mcp && this.preapproved.get(sessionId)?.some((grant) => grant.server === mcp.server && grant.tool === mcp.tool))
           return Promise.resolve("allowed-once");
         return this.ask(
           {
@@ -725,6 +728,7 @@ var BridgeService = class {
             requestId: randomUUID2(),
             kind: "approval",
             toolName: request.toolName,
+            ...mcp ? { mcp } : {},
             callId: request.callId,
             reason: request.reason
           },
@@ -822,18 +826,18 @@ var BridgeService = class {
   readUsage(session) {
     const projections = this.ctx.get("sessionProjections");
     if (!projections) return void 0;
-    let values;
+    let snapshot;
     try {
-      values = projections.snapshot(session, [
+      snapshot = projections.snapshot(session, [
         "tokenUsage",
         "contextPressure"
-      ]).values;
+      ]);
     } catch {
       return void 0;
     }
-    const tokens = values.tokenUsage;
-    const pressure = values.contextPressure;
-    const usage = {};
+    const tokens = snapshot.meta?.tokenUsage?.error ? void 0 : snapshot.values.tokenUsage;
+    const pressure = snapshot.meta?.contextPressure?.error ? void 0 : snapshot.values.contextPressure;
+    const usage = snapshot.meta?.tokenUsage?.error || snapshot.meta?.contextPressure?.error ? { replacePrevious: true } : {};
     if (typeof tokens?.uncachedInputTokens === "number")
       usage.inputTokens = tokens.uncachedInputTokens;
     if (typeof tokens?.cacheReadTokens === "number")
@@ -847,7 +851,7 @@ var BridgeService = class {
     if (typeof pressure?.contextWindow === "number")
       usage.contextWindowMaxTokens = pressure.contextWindow;
     const measured = (usage.inputTokens ?? 0) > 0 || (usage.cachedInputTokens ?? 0) > 0 || (usage.outputTokens ?? 0) > 0 || (usage.contextWindowUsedTokens ?? 0) > 0;
-    return measured ? usage : void 0;
+    return measured || usage.replacePrevious ? usage : void 0;
   }
   /** Publish one root session's usage, skipping an unchanged fold. */
   publishUsage(session) {
@@ -869,7 +873,7 @@ var BridgeService = class {
     while (id && !seen.has(id)) {
       if (this.roots.has(id)) return id;
       seen.add(id);
-      id = this.parent.get(id) ?? (id === agent?.id ? agent.session.header.parentSession : void 0);
+      id = this.parent.get(id) ?? (id === agent?.id && agent.session.header.origin !== "side" ? agent.session.header.parentSession : void 0);
     }
     return void 0;
   }
@@ -1357,21 +1361,13 @@ var BridgeService = class {
         const model = params.model === void 0 ? void 0 : validateModel(params.model);
         const preset = params.preset === void 0 ? void 0 : nonempty(params.preset, "preset");
         const permissionPreset = params.permissionPreset === void 0 ? void 0 : nonempty(params.permissionPreset, "permissionPreset");
-        if (model && !this.helpers)
-          throw new Error(
-            "Model switching is unavailable in this Harness runtime"
-          );
         if (preset)
           entry.preset = await this.ctx.get("agentPresets").select(agent, preset);
-        if (model) {
-          agent.session.append("model/selection", model);
-          entry.selection.current = model;
-          entry.model = model;
-        }
+        if (model) agent.model.select(model);
         if (permissionPreset)
           await this.setPermissionPreset(agent, permissionPreset);
         result = {
-          model: entry.model,
+          model: agent.model.current(),
           preset: entry.preset,
           permissionPreset: this.ctx.get("permissionPresets")?.current(agent.session)
         };
@@ -1473,7 +1469,7 @@ var BridgeService = class {
   /** Store images and files as durable DSH attachments, in prompt order. */
   async admitContent(agent, parts) {
     if (parts.some((part) => part.type === "image")) {
-      const model = this.owned.get(String(agent.id))?.model;
+      const model = agent.model.current();
       const info = model ? await this.ctx.get("llm").resolveModelInfo?.(model.provider, model.model) : void 0;
       if (info?.inputModalities && !info.inputModalities.includes("image"))
         throw new Error(\`Model "\${model.model}" does not support image input\`);
@@ -1629,7 +1625,7 @@ var BridgeService = class {
     this.roots.add(id);
     this.tracked.add(id);
     if (params.preapprovedTools?.length)
-      this.preapproved.set(id, new Set(params.preapprovedTools));
+      this.preapproved.set(id, params.preapprovedTools);
     const task = this.performOpen(id, params);
     this.opening.set(id, task);
     void task.then(
@@ -1651,30 +1647,27 @@ var BridgeService = class {
     const query = this.ctx.get("sessionQuery");
     const presets = this.ctx.get("agentPresets");
     let savedPreset;
-    let historical = [];
+    let savedModel;
     if (params.resume) {
       const observation = await query.observeSession(id, {
         projectionMode: "all"
       });
       try {
-        savedPreset = observation.projections?.values?.agentPreset ?? void 0;
+        const values = observation.projections?.values;
+        savedPreset = values?.agentPreset ?? void 0;
+        savedModel = values?.modelSelection?.next ?? void 0;
       } finally {
         observation[Symbol.dispose]();
       }
-      historical = (await query.readSession(id)).events;
       if (params.preset && params.preset !== savedPreset)
         throw new Error("A resumed session must retain its recorded preset");
     }
     const preset = await presets.resolve(savedPreset ?? params.preset);
-    const model = selection(params.model) ?? savedModel(historical) ?? selection(this.ctx.get("agentDefaultModel")?.currentSelection());
+    const model = selection(params.model) ?? savedModel ?? selection(this.ctx.get("agentDefaultModel")?.currentSelection());
     if (!model) throw new Error("Profile has no configured default model");
-    const modelRef = {
-      current: model,
-      assembled: void 0
-    };
     const setup = async (agentCtx) => {
       this.subagentRuns.observeRootScope(id, agentCtx);
-      this.helpers?.installModelSelection(agentCtx, modelRef);
+      this.helpers?.installModelSelection(agentCtx);
       await presets.mount(agentCtx, preset.id);
       if (params.systemPrompt) {
         const systemPrompt = agentCtx.get("systemPrompt");
@@ -1691,14 +1684,12 @@ var BridgeService = class {
     });
     try {
       if (this.stopping) throw new Error("Bridge is shutting down");
-      if (params.model) handle.agent.session.append("model/selection", model);
+      if (params.model) handle.agent.model.select(model);
       if (params.permissionPreset)
         await this.setPermissionPreset(handle.agent, params.permissionPreset);
       this.owned.set(id, {
         handle,
-        model,
         preset: preset.id,
-        selection: modelRef,
         steerCorrelations: /* @__PURE__ */ new Map()
       });
       const events = await this.withEventImages(
@@ -1709,7 +1700,7 @@ var BridgeService = class {
       return {
         sessionId: id,
         cwd: handle.agent.session.header.cwd ?? params.cwd,
-        model,
+        model: handle.agent.model.current() ?? model,
         preset: preset.id,
         permissionPreset: this.ctx.get("permissionPresets")?.current(handle.agent.session),
         ...usage ? { usage } : {},
@@ -1735,7 +1726,7 @@ var BridgeService = class {
         } catch {
           continue;
         }
-        if (snapshot.session.id !== ref.childId || snapshot.session.parentSession !== parentSessionId) {
+        if (snapshot.session.id !== ref.childId || snapshot.session.origin === "side" || snapshot.session.parentSession !== parentSessionId) {
           continue;
         }
         const ownEvents = snapshot.events.slice(
@@ -2036,9 +2027,11 @@ function validateOpen(params) {
   if (params.systemPrompt !== void 0)
     result.systemPrompt = nonempty(params.systemPrompt, "systemPrompt");
   if (params.preapprovedTools !== void 0) {
-    if (!Array.isArray(params.preapprovedTools) || params.preapprovedTools.some((tool) => typeof tool !== "string" || !tool))
-      throw new Error("preapprovedTools must be an array of tool names");
-    result.preapprovedTools = params.preapprovedTools;
+    if (!Array.isArray(params.preapprovedTools)) throw new Error("preapprovedTools must be an array");
+    result.preapprovedTools = params.preapprovedTools.map((item) => {
+      const grant = record2(item);
+      return { server: nonempty(grant.server, "MCP server"), tool: nonempty(grant.tool, "MCP tool") };
+    });
   }
   return result;
 }
@@ -2107,9 +2100,22 @@ function parseRequest(line) {
 async function apply(ctx, config = {}) {
   const bin = process.argv[1];
   let helpers;
+  let mcpServers;
   if (bin) {
     const requireHost = createRequire(realpathSync(bin));
     const module = await import(pathToFileURL(requireHost.resolve("@deepseek-ai/dsh-agent")).href);
+    if (config.mcpServers?.length) {
+      const client = await import(pathToFileURL(requireHost.resolve("@deepseek-ai/dsh-mcp-client")).href);
+      if (!ctx.isolate) throw new Error("DSH MCP servers require an isolated Cordis service");
+      const host = new client.McpClientHost(ctx.isolate("mcpClientHost"));
+      const handles = /* @__PURE__ */ new Map();
+      await Promise.all(config.mcpServers.map(async (server) => {
+        const validated = host.validate({ ...server, toolLoading: "eager" }, ["paseo", "mcpServers", server.serverName]);
+        const instance = host.mount(validated);
+        handles.set(server.serverName, await instance.ready);
+      }));
+      mcpServers = handles;
+    }
     if (typeof module === "object" && module !== null && "installModelSelection" in module && typeof module.installModelSelection === "function")
       helpers = module;
   }
@@ -2150,7 +2156,8 @@ async function apply(ctx, config = {}) {
     ),
     config.imagesDir ?? defaultImagesDir(),
     config.profile,
-    helpers
+    helpers,
+    mcpServers
   );
   let detachInput;
   let disposed = false;

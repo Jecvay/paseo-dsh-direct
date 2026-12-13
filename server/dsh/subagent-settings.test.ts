@@ -87,7 +87,7 @@ test("initialization selects successful routes atomically, reports failed provid
   assert.deepEqual(f.raw.allowedModels, [route]);
 });
 
-for (const config of [{ enabled: false }, { allowedModels: [] }, enabled, disabled]) {
+for (const config of [{ enabled: false }, { allowedModels: [] }, { defaultModel: route }, enabled, disabled]) {
   test(`initialization preserves explicit config ${JSON.stringify(config)}`, async () => {
     const f = fixture(config);
     await f.subject.initialize();

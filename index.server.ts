@@ -1,4 +1,3 @@
-import * as pluginSdk from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   stopAgentJob,
@@ -67,18 +66,15 @@ export default function contribute(server: PluginServerContext) {
   });
   const backgroundJobs = createBackgroundJobsHub();
   server.handle(stopAgentJob, (input) => backgroundJobs.stopJob(input));
-  // Subscription RPCs arrived in Paseo 0.16.0; skip registration on 0.11–0.15 hosts.
-  if (typeof (pluginSdk as Record<string, unknown>).defineSubscription === "function") {
-    server.handle(watchAgentJobsSummaries, (_input, context) => {
-      backgroundJobs.subscribeSummaries(context);
-    });
-    server.handle(watchAgentJobs, (input, context) => {
-      backgroundJobs.subscribeAgentJobs(input, context);
-    });
-    server.handle(watchAgentJobOutput, (input, context) => {
-      backgroundJobs.subscribeJobOutput(input, context);
-    });
-  }
+  server.handle(watchAgentJobsSummaries, (_input, context) => {
+    backgroundJobs.subscribeSummaries(context);
+  });
+  server.handle(watchAgentJobs, (input, context) => {
+    backgroundJobs.subscribeAgentJobs(input, context);
+  });
+  server.handle(watchAgentJobOutput, (input, context) => {
+    backgroundJobs.subscribeJobOutput(input, context);
+  });
   const provider = createDshProvider({
     configured,
     observeLaunch: (launch) => { providerLaunch = launch; },

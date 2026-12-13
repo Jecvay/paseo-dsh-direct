@@ -1,6 +1,6 @@
 {
   "name": "paseo-dsh-direct",
-  "version": "0.2.31",
+  "version": "0.3.0",
   "description": "Direct stdio bridge for local DeepSeek Harness (dsh): native plan review, subagent tracks, tool images, turn metrics, and zero install-time build.",
   "repository": {
     "type": "git",
@@ -31,11 +31,11 @@
     "!client/**/*.test.ts"
   ],
   "peerDependencies": {
-    "@getpaseo/client": "0.17.3",
-    "@getpaseo/protocol": "0.17.3",
+    "@getpaseo/client": "0.21.2",
+    "@getpaseo/protocol": "0.21.2",
     "react": "~19.1.0",
     "react-native": ">=0.81.5",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "peerDependenciesMeta": {
     "@getpaseo/client": {
@@ -55,7 +55,7 @@
     }
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.17.3",
+    "@getpaseo/plugin": "0.21.2",
     "@tanstack/react-query": "^5.105.0",
     "@types/mdast": "^4.0.4",
     "@types/node": "^24.0.0",
@@ -68,7 +68,7 @@
     "react-native": "0.81.5",
     "tsx": "^4.22.4",
     "typescript": "^5.9.3",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

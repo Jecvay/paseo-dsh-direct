@@ -15,6 +15,7 @@ import type {
   InteractionRequest,
   JsonObject,
   ModelSelection,
+  McpToolIdentity,
   QuestionAnswer,
   QuestionItem,
   SessionOpenParams,
@@ -35,10 +36,10 @@ import type {
   HostContext,
   HostHandle,
   HostHelpers,
+  McpServerHandles,
   HostJobView,
   HostServices,
   HostSession,
-  ModelSelectionRef,
 } from "./host.js";
 
 /** Queue complete params immediately, resolving deferred payloads before writing. */
@@ -52,9 +53,7 @@ interface PendingInteraction {
 }
 interface RecordEntry {
   handle: HostHandle;
-  model?: ModelSelection;
   preset?: string;
-  selection: ModelSelectionRef;
   /**
    * Root-session steer inputs awaiting their committed `user/message`, keyed by
    * the message UUID the bridge mints, which DSH echoes as the committed
@@ -64,6 +63,18 @@ interface RecordEntry {
    * so a steer that never commits cannot alias a later message.
    */
   steerCorrelations: Map<string, string>;
+}
+
+/** The handle owns the live definition; only a losslessly encoded public name reveals its raw tool. */
+function registeredMcpTool(servers: McpServerHandles, definition: object, name: string): McpToolIdentity | undefined {
+  if (!name.startsWith("mcp__") || name.length > 64 || /_[0-9a-f]{12}$/u.test(name)) return undefined;
+  for (const [server, handle] of servers) {
+    const prefix = `mcp__${server}__`;
+    if (!name.startsWith(prefix) || !handle.registers(definition)) continue;
+    const tool = name.slice(prefix.length);
+    if (/^[A-Za-z0-9_-]+$/u.test(tool)) return { server, tool };
+  }
+  return undefined;
 }
 
 function nonempty(value: unknown, field: string): string {
@@ -93,30 +104,6 @@ function selection(input: unknown): ModelSelection | undefined {
       : {}),
   };
 }
-/** Restore the durable pending selection, falling back to the last request route. */
-export function savedModel(
-  events: DshSessionEvent[],
-): ModelSelection | undefined {
-  let pending: ModelSelection | undefined;
-  let used: ModelSelection | undefined;
-  for (const event of events) {
-    if (event.type === "model/selection")
-      pending = selection(event.data) ?? pending;
-    if (event.type !== "request/header") continue;
-    const header = record(event.data.header);
-    const raw = selection(header.config);
-    if (raw) {
-      used =
-        record(header.adapterDefaults).reasoningEffort === true
-          ? { provider: raw.provider, model: raw.model }
-          : raw;
-      if (pending && JSON.stringify(raw) === JSON.stringify(pending))
-        pending = undefined;
-    }
-  }
-  return pending ?? used;
-}
-
 /** Host services and methods every bridge method relies on; `service` alone means the service itself. */
 const REQUIRED_HOST_SURFACE = {
   agents: ["get", "create", "resume"],
@@ -170,7 +157,7 @@ export class BridgeService {
   private readonly inheritedEventCount = new Map<string, number>();
   private readonly parent = new Map<string, string>();
   private readonly commandAborts = new Map<string, AbortController>();
-  private readonly preapproved = new Map<string, ReadonlySet<string>>();
+  private readonly preapproved = new Map<string, readonly McpToolIdentity[]>();
   private readonly interactions = new Map<string, PendingInteraction>();
   private readonly subscriptions: Array<() => void> = [];
   /** Last usage payload sent per session, so an unchanged fold is not re-sent. */
@@ -194,11 +181,12 @@ export class BridgeService {
     private readonly imagesDir: string,
     private readonly profile = "paseo",
     private readonly helpers?: HostHelpers,
+    mcpServers?: McpServerHandles,
   ) {
     this.subagentSettings = new SubagentSettings(ctx, profile);
     this.subscriptions.push(
       ctx.on("session/created", (session) => {
-        if (session.header.parentSession) {
+        if (session.header.parentSession && session.header.origin !== "side") {
           const sessionId = String(session.id);
           const parentSessionId = String(session.header.parentSession);
           this.parent.set(sessionId, parentSessionId);
@@ -276,6 +264,9 @@ export class BridgeService {
             : undefined;
         // Queue the complete pending payload now so a later RPC response cannot
         // overtake this event while its images are being materialized.
+        // A stopped projection can no longer publish changes. Refresh before
+        // the provider computes final turn metrics from its cached readings.
+        if (event.type === "turn/end") this.publishUsage(session);
         if (event.type !== "tool/result") {
           notify("session.event", {
             sessionId,
@@ -333,11 +324,34 @@ export class BridgeService {
         }),
       );
     }
+    // The approval service borrows the execution signal and call ID from DSH.
+    // Several parallel calls may share a caller signal.
+    const awaitingApproval = new WeakMap<AbortSignal, Map<string, { agent: HostAgent; name: string; mcp: McpToolIdentity }>>();
+    if (mcpServers?.size) {
+      this.subscriptions.push(ctx.on("tools/pre-execute", async (exec, next) => {
+        const { agent, definition, name, callId, signal } = exec;
+        if (!agent || !definition || !this.rootFor(agent)) return next();
+        const mcp = registeredMcpTool(mcpServers, definition, name);
+        if (!mcp) return next();
+        this.notify("session.mcp_tool", { sessionId: String(agent.id), callId, name, mcp });
+        const decision = await next();
+        if (decision.kind === "ask") {
+          const calls = awaitingApproval.get(signal) ?? new Map();
+          calls.set(callId, { agent, name, mcp });
+          awaitingApproval.set(signal, calls);
+        }
+        return decision;
+      }, { prepend: true }));
+    }
     this.subscriptions.push(
       ctx.on("approval/request", (request, next) => {
         const sessionId = this.rootFor(request.agent);
         if (!sessionId) return next();
-        if (this.preapproved.get(sessionId)?.has(request.toolName))
+        const calls = request.signal && awaitingApproval.get(request.signal);
+        const call = request.callId ? calls?.get(request.callId) : undefined;
+        const mcp = call?.agent === request.agent && call.name === request.toolName ? call.mcp : undefined;
+        if (mcp && request.callId) calls?.delete(request.callId);
+        if (mcp && this.preapproved.get(sessionId)?.some((grant) => grant.server === mcp.server && grant.tool === mcp.tool))
           return Promise.resolve("allowed-once" as const);
         return this.ask(
           {
@@ -345,6 +359,7 @@ export class BridgeService {
             requestId: randomUUID(),
             kind: "approval",
             toolName: request.toolName,
+            ...(mcp ? { mcp } : {}),
             callId: request.callId,
             reason: request.reason,
           },
@@ -416,16 +431,16 @@ export class BridgeService {
   private readUsage(session: HostSession): BridgeUsage | undefined {
     const projections = this.ctx.get("sessionProjections");
     if (!projections) return undefined;
-    let values: Partial<Record<string, unknown>>;
+    let snapshot: ReturnType<typeof projections.snapshot>;
     try {
-      values = projections.snapshot(session, [
+      snapshot = projections.snapshot(session, [
         "tokenUsage",
         "contextPressure",
-      ]).values;
+      ]);
     } catch {
       return undefined;
     }
-    const tokens = values.tokenUsage as
+    const tokens = (snapshot.meta?.tokenUsage?.error ? undefined : snapshot.values.tokenUsage) as
       | {
           uncachedInputTokens?: number;
           outputTokens?: number;
@@ -433,14 +448,16 @@ export class BridgeService {
           cacheWriteTokens?: number;
         }
       | undefined;
-    const pressure = values.contextPressure as
+    const pressure = (snapshot.meta?.contextPressure?.error ? undefined : snapshot.values.contextPressure) as
       | {
           contextWindow?: number;
           pressureTokens?: number;
           projectedTokens?: number;
         }
       | undefined;
-    const usage: BridgeUsage = {};
+    const usage: BridgeUsage = snapshot.meta?.tokenUsage?.error || snapshot.meta?.contextPressure?.error
+      ? { replacePrevious: true }
+      : {};
     if (typeof tokens?.uncachedInputTokens === "number")
       usage.inputTokens = tokens.uncachedInputTokens;
     if (typeof tokens?.cacheReadTokens === "number")
@@ -468,7 +485,7 @@ export class BridgeService {
       (usage.cachedInputTokens ?? 0) > 0 ||
       (usage.outputTokens ?? 0) > 0 ||
       (usage.contextWindowUsedTokens ?? 0) > 0;
-    return measured ? usage : undefined;
+    return measured || usage.replacePrevious ? usage : undefined;
   }
 
   /** Publish one root session's usage, skipping an unchanged fold. */
@@ -497,7 +514,7 @@ export class BridgeService {
       if (this.roots.has(id)) return id;
       seen.add(id);
       id = this.parent.get(id) ??
-        (id === agent?.id ? agent.session.header.parentSession : undefined);
+        (id === agent?.id && agent.session.header.origin !== "side" ? agent.session.header.parentSession : undefined);
     }
     return undefined;
   }
@@ -1120,23 +1137,15 @@ export class BridgeService {
           params.permissionPreset === undefined
             ? undefined
             : nonempty(params.permissionPreset, "permissionPreset");
-        if (model && !this.helpers)
-          throw new Error(
-            "Model switching is unavailable in this Harness runtime",
-          );
         if (preset)
           entry.preset = await this.ctx
             .get("agentPresets")
             .select(agent, preset);
-        if (model) {
-          agent.session.append("model/selection", model);
-          entry.selection.current = model;
-          entry.model = model;
-        }
+        if (model) agent.model.select(model);
         if (permissionPreset)
           await this.setPermissionPreset(agent, permissionPreset);
         result = {
-          model: entry.model,
+          model: agent.model.current(),
           preset: entry.preset,
           permissionPreset: this.ctx
             .get("permissionPresets")
@@ -1252,7 +1261,7 @@ export class BridgeService {
     parts: PromptPart[],
   ): Promise<object[]> {
     if (parts.some((part) => part.type === "image")) {
-      const model = this.owned.get(String(agent.id))?.model;
+      const model = agent.model.current();
       const info = model
         ? await this.ctx.get("llm").resolveModelInfo?.(model.provider, model.model)
         : undefined;
@@ -1454,7 +1463,7 @@ export class BridgeService {
     this.roots.add(id);
     this.tracked.add(id);
     if (params.preapprovedTools?.length)
-      this.preapproved.set(id, new Set(params.preapprovedTools));
+      this.preapproved.set(id, params.preapprovedTools);
     const task = this.performOpen(id, params);
     this.opening.set(id, task);
     void task.then(
@@ -1480,34 +1489,31 @@ export class BridgeService {
     const query = this.ctx.get("sessionQuery");
     const presets = this.ctx.get("agentPresets");
     let savedPreset: string | undefined;
-    let historical: DshSessionEvent[] = [];
+    let savedModel: ModelSelection | undefined;
     if (params.resume) {
       // Reading neither acquires a writer nor drives a model request.
       const observation = await query.observeSession(id, {
         projectionMode: "all",
       });
       try {
-        savedPreset = observation.projections?.values?.agentPreset ?? undefined;
+        const values = observation.projections?.values;
+        savedPreset = values?.agentPreset ?? undefined;
+        savedModel = values?.modelSelection?.next ?? undefined;
       } finally {
         observation[Symbol.dispose]();
       }
-      historical = (await query.readSession(id)).events;
       if (params.preset && params.preset !== savedPreset)
         throw new Error("A resumed session must retain its recorded preset");
     }
     const preset = await presets.resolve(savedPreset ?? params.preset);
     const model =
       selection(params.model) ??
-      savedModel(historical) ??
+      savedModel ??
       selection(this.ctx.get("agentDefaultModel")?.currentSelection());
     if (!model) throw new Error("Profile has no configured default model");
-    const modelRef: ModelSelectionRef = {
-      current: model,
-      assembled: undefined,
-    };
     const setup = async (agentCtx: HostContext) => {
       this.subagentRuns.observeRootScope(id, agentCtx);
-      this.helpers?.installModelSelection(agentCtx, modelRef);
+      this.helpers?.installModelSelection(agentCtx);
       await presets.mount(agentCtx, preset.id);
       if (params.systemPrompt) {
         const systemPrompt = agentCtx.get("systemPrompt");
@@ -1530,14 +1536,12 @@ export class BridgeService {
         });
     try {
       if (this.stopping) throw new Error("Bridge is shutting down");
-      if (params.model) handle.agent.session.append("model/selection", model);
+      if (params.model) handle.agent.model.select(model);
       if (params.permissionPreset)
         await this.setPermissionPreset(handle.agent, params.permissionPreset);
       this.owned.set(id, {
         handle,
-        model,
         preset: preset.id,
-        selection: modelRef,
         steerCorrelations: new Map(),
       });
       const events = await this.withEventImages(
@@ -1548,7 +1552,7 @@ export class BridgeService {
       return {
         sessionId: id,
         cwd: handle.agent.session.header.cwd ?? params.cwd,
-        model,
+        model: handle.agent.model.current() ?? model,
         preset: preset.id,
         permissionPreset: this.ctx
           .get("permissionPresets")
@@ -1585,6 +1589,7 @@ export class BridgeService {
         }
         if (
           snapshot.session.id !== ref.childId ||
+          snapshot.session.origin === "side" ||
           snapshot.session.parentSession !== parentSessionId
         ) {
           continue;
@@ -1968,12 +1973,11 @@ function validateOpen(params: Record<string, unknown>): SessionOpenParams {
   if (params.systemPrompt !== undefined)
     result.systemPrompt = nonempty(params.systemPrompt, "systemPrompt");
   if (params.preapprovedTools !== undefined) {
-    if (
-      !Array.isArray(params.preapprovedTools) ||
-      params.preapprovedTools.some((tool) => typeof tool !== "string" || !tool)
-    )
-      throw new Error("preapprovedTools must be an array of tool names");
-    result.preapprovedTools = params.preapprovedTools as string[];
+    if (!Array.isArray(params.preapprovedTools)) throw new Error("preapprovedTools must be an array");
+    result.preapprovedTools = params.preapprovedTools.map((item) => {
+      const grant = record(item);
+      return { server: nonempty(grant.server, "MCP server"), tool: nonempty(grant.tool, "MCP tool") };
+    });
   }
   return result;
 }

@@ -2,11 +2,11 @@
 
 ## Requirements
 
-- **Paseo:** `>=0.11.0` (newer host capabilities such as idle runtime cleanup on `0.14+` and provider metrics on `0.17.2+` negotiate automatically).
-- **DeepSeek Harness (`dsh`):** installed on the host running the Paseo daemon, matching the plugin's `major.minor` line (`0.2.x` plugin ↔ `dsh 0.2.*`). No other DSH add-on is required.
-- **Node.js:** `22` or `24`.
+- **Paseo:** `>=0.16.0` (newer host capabilities such as provider metrics on `0.17.2+` negotiate automatically).
+- **DeepSeek Harness (`dsh`):** installed on the host running the Paseo daemon, matching the plugin's `major.minor` line (`0.3.x` plugin ↔ `dsh 0.3.*`). No other DSH add-on is required.
+- **Node.js for npm-installed dsh:** `^24.22.3 || >=26.13.1` for dsh `0.3.0-rc.1`.
 
-Install DSH with npm (`npm install -g @deepseek-ai/dsh`, or in a separate directory pointed to by `PASEO_DSH_EXECUTABLE`). See [Compatibility](compatibility.md) for the full version policy, tested Paseo/DSH combinations, and a caveat for mise's npm backend.
+Install DSH with npm (`npm install -g @deepseek-ai/dsh@0.3.0-rc.1`, or in a separate directory pointed to by `PASEO_DSH_EXECUTABLE`). See [Compatibility](compatibility.md) for the full version policy, tested Paseo/DSH combinations.
 
 ## Install from the Settings UI
 
@@ -16,7 +16,7 @@ In Paseo, go to **Settings → Plugins → Install Plugin** and paste one of the
 - `jecvay/paseo-dsh-direct` ([official registry listing](https://paseo.sh/plugins/jecvay/paseo-dsh-direct); installs the exact reviewed version the listing pins)
 - `https://github.com/Jecvay/paseo-dsh-direct`
 
-See the root [README](../../README.md#install) for update commands and older DSH lines, and [npm releases and dist-tags](compatibility.md#npm-releases-and-dist-tags) for how dist-tags map to DSH releases.
+See the root [README](../../README.md#install) for update commands, and [npm releases and dist-tags](compatibility.md#npm-releases-and-dist-tags) for how dist-tags map to DSH releases.
 
 ## Install from source
 
@@ -55,7 +55,7 @@ Through Paseo's native UI, the provider supports streamed text and reasoning, to
 
 ## Settings and environment variables
 
-Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Setting changes apply to new sessions or newly started bridges; running sessions keep their existing `dsh`.
+Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Setting connection settings apply to newly started bridges; running sessions keep their existing `dsh`.
 
 | Variable | Effect |
 |---|---|
@@ -78,7 +78,7 @@ The **Startup timeout** field under **Connection** sets how long to wait for the
 
 Slow cold starts can exceed the default: one Windows 11 report measured `22`–`45` seconds before `bridge.ready` and attributed the delay to heavy `stat`/`open` activity, with each call taking `200`–`500` µs. On a machine like that, set `Startup timeout` to `120`–`300` seconds; the larger value applies to bridges opened after a connection is established. The first connection is still capped at `30` seconds by Paseo (see below), so a first launch slower than that can fail with Paseo's own timeout instead of the plugin's message. When the plugin's deadline fires first, the error names the setting, and `paseo provider diagnostic dsh-pi` reports the effective value (`15s (default)` or `<n>s (plugin setting)`) so you can confirm that a saved value is in use. Raising the timeout does not make DSH start faster; a bridge that is stuck for a non-timeout reason still fails, only later.
 
-Paseo `0.11`, `0.14`, `0.15.3`, `0.17.3`, and `0.19.3` impose an outer `30`-second timeout on establishing a Provider connection and on generic plugin RPC requests, so a larger bridge timeout does not guarantee that a model catalog query or subagent settings operation can wait that long. After a host request times out, the underlying task or settings save may still finish; check current state before retrying. The event path for opening a session after connecting (`session.open`) does not have an equivalent outer timer in those versions, and `600` seconds is only an input bound rather than a whole-operation guarantee.
+Paseo `0.16.0` and `0.21.2` impose an outer `30`-second timeout on establishing a Provider connection and on generic plugin RPC requests, so a larger bridge timeout does not guarantee that a model catalog query or subagent settings operation can wait that long. After a host request times out, the underlying task or settings save may still finish; check current state before retrying. The event path for opening a session after connecting (`session.open`) does not have an equivalent outer timer in those versions, and `600` seconds is only an input bound rather than a whole-operation guarantee.
 
 Paseo stores plugin settings per plugin ID (the installation record), under `plugin-settings/<plugin-id>/dsh.json`; the default installation uses `plugin-settings/paseo-dsh-direct/dsh.json`. Updating, reloading, disabling, or restarting the plugin keeps them. Paseo rejects installing a second source under an existing ID. To switch source, remove the existing installation first; removal deletes its settings. Note the `Startup timeout` you need before removing it, install the new source, then enter the value again. Installing under a new `--id` creates a separate installation with its own defaults and does not reuse the old value. Because removing the plugin is a Paseo lifecycle action, the plugin cannot migrate the deleted settings for you.
 
@@ -86,7 +86,7 @@ Creating the default profile (`60`s), checking startup configuration (`20`s), an
 
 ### Subagent models
 
-In the **Subagents** section, select **Edit models** to open the model picker (a dialog on wide layouts, or a bottom sheet on narrow layouts). You can search by model name, ID, or provider, toggle individual models, select all, clear the list, or turn off **Use selected models**. On first initialization, the plugin selects all currently available models and writes the choice to the DSH profile. Existing choices (including an explicit disabled setting) are preserved, while newly added models require manual selection. Changes apply to new sessions using a preset that supports subagent model selection.
+In the **Subagents** section, select **Edit models** to open the model picker (a dialog on wide layouts, or a bottom sheet on narrow layouts). You can search by model name, ID, or provider, toggle individual models, select all, clear the list, or turn off **Use selected models**. When the profile has no subagent model configuration, the plugin selects all currently available models and writes the choice to the DSH profile. Existing choices (including an explicit disabled setting) are preserved, while newly added models require manual selection. A running or resumed session uses the current settings for its next delegation after its DSH process receives the update. Setting only a default child model preserves the profile’s explicit-selection policy.
 
 ## Update a local checkout
 

@@ -8,7 +8,7 @@
 
 `paseo` profile 由 DSH 官方 `web` 模板生成：bundle 为 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`，后者自带 `standard`、`ptc`、`minimal`、`cordis` 四个 agent preset。启动前 `server/bridge-client.ts` 检查 `$DSH_HOME/profiles/<profile>`（`$DSH_HOME` 为空或未设置时是 `~/.dsh`，解析方式与 DSH 相同）。目录缺失且 profile 是默认的 `paseo` 时，执行一次 `dsh --profile paseo --from-default-profile web --dump-config` 创建它（60 秒超时，输出丢弃）；`PASEO_DSH_PROFILE` 或设置页指定的 profile 缺失时直接报错并给出创建命令。模型路由、默认模型和权限预设属于用户层 `cordis.patch.yml`，插件不改这些字段。
 
-DSH 桥接以 Cordis 插件形式运行在 DSH 内部。启动时生成临时 patch，先禁用 web 模板里服务浏览器界面的五行，再加载桥接；`session.open.config.mcpServers` 中的 MCP server 以 `@deepseek-ai/dsh-mcp-client` 条目插入同一 patch；不持久化的会话把 `session-persistence-jsonl` 的 `root` 覆盖到该进程的临时目录，关闭桥接时随目录删除。子代理选模设置通过下述 DSH 原生设置服务持久化，其余用户配置保持原样。
+DSH 桥接以 Cordis 插件形式运行在 DSH 内部。启动时生成临时 patch，先禁用 web 模板里服务浏览器界面的五行，再加载桥接；桥接从同一临时 patch 接收 `session.open.config.mcpServers`，通过 DSH 的 `McpClientHost` 挂载，并保留每个服务器的注册句柄；不持久化的会话把 `session-persistence-jsonl` 的 `root` 覆盖到该进程的临时目录，关闭桥接时随目录删除。子代理选模设置通过下述 DSH 原生设置服务持久化，其余用户配置保持原样。
 
 | 禁用的行 | 原本作用 | 为什么一并禁用 |
 |---|---|---|
@@ -28,7 +28,7 @@ DSH 的启动审计忽略被禁用的必需行，所以禁用这五行后 DSH �
 
 ## Provider 可用性
 
-Provider 注册 `command: ["dsh"]` 与 `status()`（Paseo 0.11 及以上调用）。
+Provider 注册 `command: ["dsh"]` 与 `status()`。
 
 ### dsh 的选择
 
@@ -64,11 +64,8 @@ Paseo 的以下固定版本在 `packages/server/src/server/plugins/runtime.ts` �
 
 | Paseo 版本 | 固定源码 |
 |---|---|
-| 0.11（最低支持版本） | [runtime.ts @ 22488d4](https://github.com/getpaseo/paseo/blob/22488d4502cd0c8a4ee4619af991762f071b60a7/packages/server/src/server/plugins/runtime.ts) |
-| 0.14 | [runtime.ts @ 8c6de84](https://github.com/getpaseo/paseo/blob/8c6de842a3157530c26a7a94c78a3d647fb96ce9/packages/server/src/server/plugins/runtime.ts) |
-| 0.15.3 | [runtime.ts @ d91ae13](https://github.com/getpaseo/paseo/blob/d91ae138cb931447635e94296023414a58bedcc5/packages/server/src/server/plugins/runtime.ts) |
-| 0.17.3（当前开发 SDK 版本） | [runtime.ts @ dd7c049](https://github.com/getpaseo/paseo/blob/dd7c0499a8c311fae7b3244722a64d73cc178e4a/packages/server/src/server/plugins/runtime.ts) |
-| 0.19.3（问题 #108 报告版本） | [runtime.ts @ 1837132](https://github.com/getpaseo/paseo/blob/18371323bb4e1293dd39a99349ffbe973b7db441/packages/server/src/server/plugins/runtime.ts) |
+| 0.16.0 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.16.0/packages/server/src/server/plugins/runtime.ts) |
+| 0.21.2 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.21.2/packages/server/src/server/plugins/runtime.ts) |
 
 这些版本中，已连接的 `session.open` 事件路径没有同类外层计时器。目录发现经 Provider connect，子代理设置读写经普通插件 RPC；它们可能先触及宿主的 30 秒时限，不能用 600 秒设置承诺端到端等待。首次连接超过 30 秒时，宿主会在插件等待窗口结束前报 `Plugin provider connection timed out`，这条消息不点名 `Startup timeout`；更大的设置只对连接建立后的新桥接生效。RPC 超时不保证取消底层 task，子代理设置保存可能稍后提交，重试前应重新读取并核对当前状态。
 
@@ -85,9 +82,9 @@ Paseo 在调用插件之前就按 `PATH` 解析注册的 `command`，找不到�
 
 `shared/subagent-settings.ts` 定义设置页 RPC；`server/subagent-settings.ts` 为每次读写启动并关闭独立桥接。启动参数沿用 Provider 发现时 Paseo 解析出的 command、args 和 env，再按现有优先级应用插件设置。草稿 token 绑定有效命令、参数、DSH home 和 profile，切换配置源后拒绝旧草稿。
 
-`server/dsh/subagent-settings.ts` 使用 `settings.describe`、`configEditor.configuration` 和 `settings.mutate` 读写 DSH 的 `subagent-model-selection-settings`，不在 Paseo 设置中保存第二份列表。桥接初始化时，只有原始有效配置同时缺少 `enabled` 和 `allowedModels` 才默认选中当前成功返回的全部模型并开启；目录为空时不写，部分提供方失败由页面列出。已有配置保留，新增模型不自动加入。缺少原生可写设置的 profile 返回不支持；初始化失败不影响普通会话，但设置页显示错误。
+`server/dsh/subagent-settings.ts` 使用 `settings.describe`、`configEditor.configuration` 和 `settings.mutate` 读写 DSH 的 `subagent-model-selection-settings`，不在 Paseo 设置中保存第二份列表。桥接初始化时，只有原始有效配置没有显式的子代理模型设置（包括 `defaultModel`） 才默认选中当前成功返回的全部模型并开启；目录为空时不写，部分提供方失败由页面列出。已有配置保留，新增模型不自动加入。缺少原生可写设置的 profile 返回不支持；初始化失败不影响普通会话，但设置页显示错误。
 
-每次写入同时保存开关和精确的 provider/model 列表。跨桥接的 token 是配置内容与源文件身份的 hash；保存先比较 token，再用当前桥接的 DSH revision 写入，由 DSH 文件锁内的重读与 revision 检查处理并发修改。DSH 自己记录新会话策略和子会话继承，插件不修改已有会话策略。
+每次写入同时保存开关和精确的 provider/model 列表。跨桥接的 token 是配置内容与源文件身份的 hash；保存先比较 token，再用当前桥接的 DSH revision 写入，由 DSH 文件锁内的重读与 revision 检查处理并发修改。DSH 在每次委派时读取生效的设置。设置通过 profile 传播到各会话进程，保存成功和其他进程读到新值之间可能有延迟。
 
 ### 漂移防护
 
@@ -135,7 +132,7 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 
 ### 后台任务观测与控制
 
-`shared/background-jobs.ts` 定义 `dsh.jobs.summaries`、`dsh.jobs.agent`、`dsh.jobs.output` 三个插件订阅与 `dsh.jobs.stop` RPC；订阅契约不依赖模块加载期调用 `@getpaseo/plugin` 的运行时 `defineSubscription`，`index.server.ts` 仅在宿主导出 `defineSubscription` 时注册订阅处理器，使 Paseo 0.11 至 0.15 可正常加载插件。
+`shared/background-jobs.ts` 定义 `dsh.jobs.summaries`、`dsh.jobs.agent`、`dsh.jobs.output` 三个插件订阅与 `dsh.jobs.stop` RPC。`index.server.ts` 注册订阅处理器。
 
 `server/provider.ts` 在 `session.open` 阶段从宿主传入的 `config.env` 读取 `PASEO_AGENT_ID` 与可选的 `PASEO_WORKSPACE_ID`，以本次打开分配的 `session.paseoId` 作为 `runtimeId` 向 `server/background-jobs.ts` 的 `BackgroundJobsHub` 登记会话桥接，并在打开失败、会话关闭、桥接故障与连接关闭四条退出路径上按 `runtimeId` 精确注销（不会误删重开后的新代次）。输出订阅与停止请求都携带 `(agentId, runtimeId, jobId)` 围栏，且直接访问当前活动桥接而不排入 `session.lane`，既防止旧弹层或常驻面板的迟到停止命中重载后的新桥接，也能在模型回合运行期间立即停止任务。输出预览仅在前端弹层展开某行或常驻日志面板选中可读任务时按 250 ms 间隔与 `session.jobs` 事件唤醒拉取 `session.jobs.output`，在服务端裁剪并保持最新的 32 KiB 文本快照；无输出订阅时不产生额外轮询。
 
@@ -148,13 +145,13 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 - 提示词内容按原顺序传给桥接：图片以 base64 经 `attachments.saveImage` 存为 DSH 图片块，上传文件由桥接按本机路径读取、经 `attachments.saveFile` 存为文件块；PR、issue、代码评审等上下文附件按 Paseo 的文字格式展开。当前模型的 `inputModalities` 不含图片时拒绝图片提示词。用户气泡以 `[image]`、`[file: 名称]` 标记附件。
 - 回放历史时，`turn/end` 的失败原因显示为错误条目；`max-tokens`、`blocked`、`interrupted` 结束的回合在直播与回放中都显示为警告通知。
 - `compaction/start` 与 `compaction/end` 显示为同一张压缩卡片（进行中 → 完成），`compaction/summary` 提供被压缩的 token 数；由命令发起的压缩标记为手动，失败另显示错误通知。
-- Paseo 的 system prompt 在 agent `setup` 中以 agent 作用域的 `systemPrompt.section`（order 10100）追加；tool policy 预先批准的 `mcp__<server>__<tool>` 在桥接的审批钩子中直接允许，其他工具照常询问。
+- Paseo 的 system prompt 在 agent `setup` 中以 agent 作用域的 `systemPrompt.section`（order 10100）追加；桥接按注册句柄核对正在执行的工具定义。确认服务器且能还原原始工具名的实时调用和审批附带 MCP 身份；恢复历史时沿用 DSH 记录的工具名。精确预批准在桥接审批钩子中生效；其他请求交给宿主裁决。
 - 计划模式以设置开关呈现（会话存在 `/plan` 命令时）：开关执行 DSH `/plan` 或 `/plan off`，开关状态跟随 `plan/mode` 事件，包括计划被批准后 DSH 自行退出。`exit_plan_mode` 的 `plan` 参数投影为原生 Markdown 计划工具卡，实时与历史回放使用同一映射。单个、非多选、正文非空且有两个不同有效选项的 `plan-review` 问题使用原生计划审批，正文通过 `input.plan`、`metadata.planText` 和计划 detail 传递，批准标签由 `intent.approve` 指定。Approve 与 Keep planning 分别回复 DSH 原批准选项与另一选项；明确中断、普通拒绝和未知动作取消问题。桥接使用 DSH 原生问答取消错误格式，使计划工具结束当前回合，不将取消当成工具故障再次调用模型。其他问题组保留普通问答 UI；原生计划卡不另加文字反馈输入框。
 - 流式增量只携带本次新增文本与独立 item id，正文分片共用块级 `messageId`，由宿主的相邻合并拼接成同一条消息，避免重复传输累计全文。宿主把同一 id 的文本视为累计快照并按前缀切差额，非累计分片复用同一 id 会丢失重复缩进或相同前缀分片。定稿消息只补发流式尚未覆盖的尾部，并与流式分片共用 `messageId`。
   - `server/stream-coalescer.ts` 按会话桶做前沿直发 + 120 ms 窗口合并，根会话与子会话共用：`assistant_message` 按同 `messageId` 拼接、`reasoning` 按同块前缀拼接、`tool_call` 按 `callId` 只留最新状态，并把参数 JSON 解析延迟到 flush 时（`TimelineProjector.materializeToolCall`）。
   - 流结束、持久事件、状态切换、交互请求、子代理关联与会话关闭/故障前先强制排空对应会话的缓冲；未打开的子会话流只缓存在 `pendingEvents`，会话关闭或桥接失败时直接丢弃。
-- 工具状态映射为原生工具卡片，审批和用户问答通过原生交互事件传递。`subagent` 与 `subagent_fork` 工具调用映射为 `sub_agent` 工具卡片（带预设或类型、描述及从工具结果提取的 `childSessionId`）。协商出 `session.subsession` 时，桥接按 `session/created` 与 `subagent/catalog` 跟踪归属当前根会话的子会话，过滤 `fork` 继承的前缀事件（`seq < inheritedEventCount`），在拿到 `subagent/descriptor` 或首个子会话事件时发出 `restoration: "parent"` 的子会话 `session.opened`（关联父工具调用 `toolCallId`、预设标题与任务描述），并转发子会话自己的 `timeline.item` 与 `session.turn`；历史回放按 `session.open` 返回的 `subagents` 快照恢复子会话时间线与终态。未协商 `session.subsession` 的宿主只保留父时间线上的 `sub_agent` 工具卡片。子会话投影剥离 DSH 自动追加的父 agent 回传指引尾部，并将父会话通过 `send_message` 发往子会话的中继消息还原为子会话用户气泡；子会话的 token 用量不覆盖根会话的用量读数。工具结果里的图片由桥接进程读出并写成内容寻址的文件，插件为每张图发一条 markdown 图片助手消息，Paseo 据此显示内联图片并提供打开已保存图片的入口。
-- DSH 会话投影 `tokenUsage` 或 `contextPressure` 变化时，桥接发 `session.usage` 通知，插件转为 Paseo 的 usage 事件：未命中缓存的输入、缓存命中输入与输出 token 是会话累计值，另带上下文已用与上限 token。上下文已用优先取 `contextPressure` 的 `projectedTokens`（dsh 0.2.1 起随压缩的影子价格下调，压缩结束即更新），字段不存在时回退到最近一次请求的 `pressureTokens`。全零的初始值与未变的值不发送；DSH 不提供 `sessionProjections` 服务时不上报用量。
+- 工具状态映射为原生工具卡片，审批和用户问答通过原生交互事件传递。`subagent` 与 `subagent_fork` 工具调用映射为 `sub_agent` 工具卡片（带预设或类型、描述及从工具结果提取的 `childSessionId`）。协商出 `session.subsession` 时，桥接按 `session/created` 与 `subagent/catalog` 跟踪归属当前根会话的子代理，排除 `origin: side` 的侧栏对话，过滤 `fork` 继承的前缀事件（`seq < inheritedEventCount`），在拿到 `subagent/descriptor` 或首个子会话事件时发出 `restoration: "parent"` 的子会话 `session.opened`（关联父工具调用 `toolCallId`、预设标题与任务描述），并转发子会话自己的 `timeline.item` 与 `session.turn`；历史回放按 `session.open` 返回的 `subagents` 快照恢复子会话时间线与终态。未协商 `session.subsession` 的宿主只保留父时间线上的 `sub_agent` 工具卡片。子会话投影剥离 DSH 自动追加的父 agent 回传指引尾部，并将父会话通过 `send_message` 发往子会话的中继消息还原为子会话用户气泡；子会话的 token 用量不覆盖根会话的用量读数。工具结果里的图片由桥接进程读出并写成内容寻址的文件，插件为每张图发一条 markdown 图片助手消息，Paseo 据此显示内联图片并提供打开已保存图片的入口。
+- DSH 会话投影 `tokenUsage` 或 `contextPressure` 变化时以及回合结束时，桥接发 `session.usage` 通知，插件转为 Paseo 的 usage 事件：未命中缓存的输入、缓存命中输入与输出 token 是会话累计值，另带上下文已用与上限 token。上下文已用优先取 `contextPressure` 的 `projectedTokens`（压缩结束即更新），字段不存在时回退到最近一次请求的 `pressureTokens`。投影停止更新时剔除该项读数，其余投影继续上报。全零的初始值与未变的值不发送；DSH 不提供 `sessionProjections` 服务时不上报用量。
 - 协商出 `session.metrics` 时，插件按 Paseo 0.17.2 起的提供方指标协议上报：完成回合的 `session.turn` 带 `Model`、`Elapsed`、`Tokens`（未命中缓存输入与输出）和 `Cache`（缓存命中比例）；会话级 `session.metrics` 带 `Turns`、累计 `Tokens` 和累计 `Cache`。计时取 DSH `turn/start` 与 `turn/end` 事件时间，prompt/command RPC 返回不参与；turn token 是会话打开快照或回合起点累计值到回合结束累计值的差，没有可用基线时首条 token 读数作为基线。失败与取消回合不带 footer 指标，也不计入 `Turns`；`max-tokens`、`blocked`、`interrupted` 等带警告的结束按完成处理。DSH 缺 `cacheWriteTokens` 或读数不完整时省略对应行，不补零。`session.open` 的 `usage` 是打开时的整会话累计值；旧宿主未协商该能力时不发 `session.metrics`，`session.turn` 上新增的可选字段由旧宿主丢弃。
 - 只将真实用户来源的消息显示为用户气泡，运行时注入的上下文和技能目录不冒充用户输入。
 - 每个已开始的回合有且仅有一个完成、失败或取消终态。失败终态携带 DSH `turn/end` 记录的 LLM 失败信息（消息、错误码、HTTP 状态与 request id）。
@@ -177,13 +174,13 @@ Paseo 的 Import session 入口查询 DSH 原生历史。Provider 持久化数�
 
 ## 空闲运行时回收
 
-Provider 在连接和会话层协商 `session.can_stop_runtime`。Paseo 0.14 在满足宿主条件且空闲一小时后可以释放可恢复运行时；旧宿主不协商此能力，不发送安全查询。查询只判断能否释放，实际关闭仍由宿主发起。已失败或已开始关闭的会话直接回答可停止，不让故障 bridge 永久钉住运行时；其余会话按下一段的检查决定。
+Provider 在连接和会话层协商 `session.can_stop_runtime`。宿主在确认会话可回收且达到空闲时限后可以释放可恢复运行时。查询只判断能否释放，实际关闭仍由宿主发起。已失败或已开始关闭的会话直接回答可停止，不让故障 bridge 永久钉住运行时；其余会话按下一段的检查决定。
 
-Provider 先确认会话已就绪、开启持久化且没有活动回合、分发、交互或进行中的操作，再请求桥接检查 DSH 内部工作。关闭桥接会退出整个 DSH 进程，因此 `server/dsh/runtime-safety.ts` 检查该进程内全部 agent 的执行状态、inbox、活动目标及已注册调度，并对每个活动 agent 分别调用 `jobs.list(agent.id)`（补充检查 `jobs.list()`）覆盖主会话、子代理、自定义 profile 自行启动的工作以及无主任务；桥接还按全进程 `jobs.events` 维护尚未结算的任务集合，覆盖 agent 已注销但任务仍在收尾的窗口。调度检查优先调用无分页的 `schedule.catalog()`（仅允许 `paused`、`ended` 或 DSH 0.2.1 遗留的 `inactive`，且 `executionActive` 不为 `true` 的条目）；缺少 `catalog()` 时只接受旧版 `schedule.list()` 的数组返回，其他返回形状无法确认，一律按有活动调度处理。`subagent/start` 到 `subagent/end` 之间的全部原生子代理运行也阻止回收，包括不在本地 agent 表里或无法归属会话的外部后端。子代理完成通知送达父会话、收尾结束后才解除该项保护。
+Provider 先确认会话已就绪、开启持久化且没有活动回合、分发、交互或进行中的操作，再请求桥接检查 DSH 内部工作。关闭桥接会退出整个 DSH 进程，因此 `server/dsh/runtime-safety.ts` 检查该进程内全部 agent 的执行状态、inbox、活动目标及已注册调度，并对每个活动 agent 分别调用 `jobs.list(agent.id)`（补充检查 `jobs.list()`）覆盖主会话、子代理、自定义 profile 自行启动的工作以及无主任务；桥接还按全进程 `jobs.events` 维护尚未结算的任务集合，覆盖 agent 已注销但任务仍在收尾的窗口。调度检查读取完整的 `schedule.catalog()`；只有全部条目处于 `paused` 或 `ended` 且无正在执行的任务才放行。服务存在但查询不可用时保留进程。`subagent/start` 到 `subagent/end` 之间的全部原生子代理运行也阻止回收，包括不在本地 agent 表里或无法归属会话的外部后端。子代理完成通知送达父会话、收尾结束后才解除该项保护。
 
 桥接的必需检查接口（如 `agents.list`、`jobs.list` 与 agent inbox）缺失、读取失败或仍有工作时返回 `canStop: false`，不影响普通会话。Provider 在查询结束后重新核对会话及活动状态；查询期间出现新活动时不放行。超时、无效响应与查询失败均不能作为安全停止的依据。成功仅回复同名事件及原请求和会话标识，不另发 `request.completed`。
 
-Paseo 0.14 提供的每 agent 工具和会话打开钩子注入的 MCP server 统一进入 `session.open.config.mcpServers`，沿用本插件的 MCP 挂载与 `toolPolicy` 预批准路径。插件无需另一套工具传输协议。
+Paseo 提供的每 agent 工具和会话打开钩子注入的 MCP server 统一进入 `session.open.config.mcpServers`，沿用本插件的 MCP 挂载与 `toolPolicy` 预批准路径。插件无需另一套工具传输协议。
 
 ## 关闭与错误
 

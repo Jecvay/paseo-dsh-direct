@@ -4,13 +4,15 @@ English | [中文](README.zh.md)
 
 Native [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) provider for [Paseo](https://github.com/getpaseo/paseo) — drive a local `dsh` agent across Paseo Desktop, Web, iOS, and Android with streamed thinking, native plan approvals, subagents, tool images, and live metrics.
 
-`Paseo >= 0.11.0` · `dsh 0.2.x` · `npm:paseo-dsh-direct` · [MIT License](LICENSE)
+`Paseo >= 0.16.0` · `dsh 0.3.x` · `npm:paseo-dsh-direct` · [MIT License](LICENSE)
 
 ![DeepSeek Harness Direct in Paseo: native plan approval, model and permission controls, turn and session metrics, and the subagent model picker](assets/readme/showcase.png)
 
 ## Install
 
-Install `dsh` (`0.2.x`) on the machine running the Paseo daemon (macOS, Linux, or Windows). On Windows, a DSH Desktop installation is detected automatically when `dsh` is not on `PATH`.
+Install `dsh` (`0.3.x`) on the machine running the Paseo daemon (macOS, Linux, or Windows). On Windows, a DSH Desktop installation is detected automatically when `dsh` is not on `PATH`.
+
+For the npm CLI, install `npm install -g @deepseek-ai/dsh@0.3.0-rc.1` using Node `^24.22.3 || >=26.13.1`.
 
 In Paseo, open **Settings → Plugins → Install Plugin** and paste one of the sources below:
 
@@ -26,10 +28,8 @@ paseo plugin update paseo-dsh-direct --yes     # install the available release
 ```
 
 <details>
-<summary>Older versions, <code>pluginsEnabled</code>, and installing from source</summary>
+<summary>Plugin settings and installing from source</summary>
 
-- **DSH `0.1.x`:** paste `npm:paseo-dsh-direct@dsh-0.1` in Settings, or run `paseo plugin install https://github.com/Jecvay/paseo-dsh-direct --ref rel/0.1`.
-- **Paseo `0.8`–`0.10`:** install `npm:paseo-dsh-direct@0.2.1`.
 - **Plugin loading disabled:** if your Paseo daemon disables plugins by default, set `"pluginsEnabled": true` at the top level of `config.json` and run `paseo daemon reload`.
 - **Install a specific Git ref via CLI:**
   ```bash
@@ -57,9 +57,9 @@ Most `dsh` integrations go through ACP, a generic protocol that every agent can 
 | **Streaming & reasoning** | Replies and thinking stream smoothly as true incremental output instead of arriving in chopped pieces, and concurrent sessions are batched so parallel subagents stay smooth over WebSocket and relay links. |
 | **Tools, plans & media** | Native tool approval and question cards, full Markdown plan review cards (`Approve` / `Keep planning`), image and file attachments, and inline rendering of tool-returned images (such as `read_image`). |
 | **Subagents** | DSH subagents appear in Paseo's subsession track, side panels, and parent launch cards, with per-model allowlist controls in settings. |
-| **Sessions & runtime** | Import and resume local DSH sessions while keeping their native session IDs. On Paseo 0.14+, idle runtimes are safely reclaimed only when DSH reports no pending agents, jobs, goals, inboxes, or reminders. |
+| **Sessions & runtime** | Import and resume local DSH sessions while keeping their native session IDs. Idle runtimes are safely reclaimed only when DSH reports no pending agents, jobs, goals, inboxes, or reminders. |
 | **Commands & MCP** | DSH slash commands (`/compact`, `/plan`, `/goal`, …) and user skills appear in Paseo's `/` menu. Paseo stdio and streamable HTTP MCP servers mount directly into DSH. |
-| **Usage & metrics** | Live token and context-window meter (updating immediately after compaction on DSH 0.2.1+), plus timeline cards for goal, plan-mode, permission, and compaction events. On Paseo 0.17.2+, completed turns show model, elapsed time, tokens, and cache hit rate, and session details show cumulative turns and totals. |
+| **Usage & metrics** | Live token and context-window meter (updating immediately after compaction), plus timeline cards for goal, plan-mode, permission, and compaction events. On Paseo 0.17.2+, completed turns show model, elapsed time, tokens, and cache hit rate, and session details show cumulative turns and totals. |
 
 ## Use & Configure
 
@@ -67,14 +67,14 @@ Start a new conversation and pick **DeepSeek Harness** (`dsh-pi`). Existing loca
 
 On first start, the plugin creates an isolated `paseo` profile from DSH's official `web` template at `~/.dsh/profiles/paseo` (or under `$DSH_HOME` when set), without modifying Paseo or DSH core. Configure model routes, default model, and permission presets in that profile's `cordis.patch.yml`.
 
-Adjust plugin settings in Paseo under **Settings → Plugins** (open the settings button on the plugin's row; changes apply to new sessions or newly started bridges):
+Adjust plugin settings in Paseo under **Settings → Plugins** (open the settings button on the plugin's row; connection settings apply to newly started bridges):
 
 | Setting | What it controls |
 |---|---|
 | **Executable** | Path or command for `dsh`. Overridden by `PASEO_DSH_EXECUTABLE`. |
 | **Profile** | DSH profile name (default: `paseo`). Overridden by `PASEO_DSH_PROFILE`. Named profiles are not auto-created. |
 | **Startup timeout** | Seconds (`1`–`600`, default `15`) to wait for the bridge ready signal after spawning `dsh`. Slow cold starts may need `120`–`300`; Paseo's own first-connection limit may still apply. See [timeout limits](docs/en/installation.md#startup-timeout). |
-| **Subagents** | Search and pick which models subagents may use via **Edit models**. Selects all available models on first initialization; models added later require opt-in. See [subagent models](docs/en/installation.md#subagent-models). |
+| **Subagents** | Search and pick which models subagents may use via **Edit models**. A profile without subagent model settings starts with all available models selected. Models added later require opt-in. See [subagent models](docs/en/installation.md#subagent-models). |
 
 **Executable lookup order:** `PASEO_DSH_EXECUTABLE` → Settings (`Executable`) → `agents.providers.dsh-pi.command` → `dsh` on `PATH` (on Windows, falls back to the `dsh` bundled with DSH Desktop).
 
@@ -82,8 +82,8 @@ Adjust plugin settings in Paseo under **Settings → Plugins** (open the setting
 
 ## Versioning & Compatibility
 
-- The plugin's `major.minor` tracks the DSH line it supports (`0.2.x` ↔ `dsh 0.2.*`); `patch` is the plugin's own release counter.
-- Minimum Paseo version is `0.11.0`. Newer host features (idle runtime cleanup on `0.14+`, provider turn/session metrics on `0.17.2+`) activate automatically via capability negotiation and degrade cleanly on older hosts.
+- The plugin's `major.minor` tracks the DSH line it supports (`0.3.x` ↔ `dsh 0.3.*`); `patch` is the plugin's own release counter.
+- Minimum Paseo version is `0.16.0`. Newer host features (provider turn/session metrics on `0.17.2+`) activate automatically via capability negotiation and degrade cleanly on older hosts.
 
 See [compatibility](docs/en/compatibility.md) for the full version policy and tested Paseo / DSH combinations.
 

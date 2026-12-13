@@ -8,7 +8,8 @@ import type {
   BridgeMethods,
   RpcRequest,
 } from "../../shared/bridge-protocol.js";
-import type { HostContext, HostHelpers } from "./host.js";
+import type { BridgeMcpServer } from "../bridge-client.js";
+import type { HostContext, HostHelpers, McpServerHandles } from "./host.js";
 import { BridgeService } from "./service.js";
 
 export const name = "paseo-dsh-bridge";
@@ -87,17 +88,33 @@ export function parseRequest(line: string): RpcRequest {
 
 export async function apply(
   ctx: HostContext,
-  config: { profile?: string; imagesDir?: string } = {},
+  config: { profile?: string; imagesDir?: string; mcpServers?: BridgeMcpServer[] } = {},
 ): Promise<void> {
   // Resolve only inside the DSH child, against its own installed closure.
   // Paseo never imports or bundles a second copy of these runtime services.
   const bin = process.argv[1];
   let helpers: HostHelpers | undefined;
+  let mcpServers: McpServerHandles | undefined;
   if (bin) {
     const requireHost = createRequire(realpathSync(bin));
     const module: unknown = await import(
       pathToFileURL(requireHost.resolve("@deepseek-ai/dsh-agent")).href
     );
+    if (config.mcpServers?.length) {
+      // Mount in the DSH runtime so each status handle tracks its own live definitions
+      // across reconnects. Cordis disposes the child Fibers with this bridge.
+      const client = await import(pathToFileURL(requireHost.resolve("@deepseek-ai/dsh-mcp-client")).href);
+      if (!ctx.isolate) throw new Error("DSH MCP servers require an isolated Cordis service");
+      const host = new client.McpClientHost(ctx.isolate("mcpClientHost"));
+      const handles = new Map<string, { registers(definition: object): boolean }>();
+      await Promise.all(config.mcpServers.map(async (server) => {
+        // Eager mode registers remote tools directly, including any tool named load_tools.
+        const validated = host.validate({ ...server, toolLoading: "eager" }, ["paseo", "mcpServers", server.serverName]);
+        const instance = host.mount(validated);
+        handles.set(server.serverName, await instance.ready);
+      }));
+      mcpServers = handles;
+    }
     if (
       typeof module === "object" &&
       module !== null &&
@@ -148,6 +165,7 @@ export async function apply(
     config.imagesDir ?? defaultImagesDir(),
     config.profile,
     helpers,
+    mcpServers,
   );
   let detachInput: (() => void) | undefined;
   let disposed = false;

@@ -239,7 +239,7 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
 }
 
 /**
- * Availability of the local dsh for Paseo 0.11+ provider listings. A dsh that
+ * Availability of the local dsh for Paseo provider listings. A dsh that
  * does not answer `--version` is unavailable; a version outside the plugin's
  * major.minor line stays available with the same warning the session timeline
  * shows, since only DSH's own handshake can reject a session. The report also
@@ -389,6 +389,15 @@ function listenToSessionBridge(
       }
       session.activityRevision += 1;
       ensureChildSession(session, info);
+    }),
+    session.bridge.on("session.mcp_tool", ({ sessionId, callId, name, mcp }) => {
+      if (session.closed) return;
+      const child = session.children.get(sessionId);
+      const projector = isCurrentSession(sessionId) ? session.projector : child?.projector;
+      const event = projector?.confirmMcpTool(callId, name, mcp);
+      if (!event) return;
+      if (child) emitChildEvent(session, child, event, emit);
+      else emit(event);
     }),
     session.bridge.on("session.event", ({ sessionId, event, images, clientMessageId: steerClientMessageId }) => {
       if (isCurrentSession(sessionId)) {
@@ -583,8 +592,11 @@ function listenToSessionBridge(
       session.activityRevision += 1;
       // A context-only reading says nothing about the token baseline. Merge so a
       // later partial reading cannot erase the token totals a turn started from.
-      session.lastUsage = { ...session.lastUsage, ...usage };
-      if (!session.usageBaselineKnown && hasTokenTotals(usage)) {
+      session.lastUsage = usage.replacePrevious ? usage : { ...session.lastUsage, ...usage };
+      if (usage.replacePrevious && !hasTokenTotals(usage)) {
+        session.usageBaselineKnown = false;
+        if (session.turnMeasurement) session.turnMeasurement.baselinePending = true;
+      } else if (!session.usageBaselineKnown && hasTokenTotals(usage)) {
         // A resumed session opened without a token snapshot. This turn keeps no
         // token row (its start is unknown); later turns start from this total.
         session.usageBaselineKnown = true;
@@ -1915,13 +1927,12 @@ function bridgeMcpServers(servers: ProviderSessionConfig["mcpServers"]): BridgeM
   });
 }
 
-/** DSH names MCP tools `mcp__<server>__<tool>`. */
-function preapprovedTools(config: ProviderSessionConfig): string[] {
+function preapprovedTools(config: ProviderSessionConfig) {
   return (config.toolPolicy?.preapproved ?? []).map((grant) => {
     if (!Object.hasOwn(config.mcpServers, grant.server)) {
       throw new Error(`Tool policy names MCP server '${grant.server}' that is not configured`);
     }
-    return `mcp__${grant.server}__${grant.tool}`;
+    return { server: grant.server, tool: grant.tool };
   });
 }
 
@@ -2129,15 +2140,17 @@ function permissionRequest(interaction: InteractionRequest): ProviderPermissionR
     };
   }
   if (interaction.kind === "questions") {
+    const questions = interaction.questions ?? [];
+    const headers = questionHeaders(questions);
     return {
       id: interaction.requestId,
       name: "question",
       kind: "question" as const,
       title: "DeepSeek Harness question",
       input: {
-        questions: (interaction.questions ?? []).map((question) => ({
+        questions: questions.map((question, index) => ({
           question: question.question,
-          header: question.header ?? question.id,
+          header: headers[index],
           options: question.options ?? [],
           multiSelect: question.multiSelect ?? false,
           allowOther: true,
@@ -2145,8 +2158,10 @@ function permissionRequest(interaction: InteractionRequest): ProviderPermissionR
       },
     };
   }
+  const mcp = interaction.mcp;
   return {
     id: interaction.requestId,
+    ...(mcp ? { mcp } : {}),
     name: interaction.toolName ?? "tool",
     kind: "tool" as const,
     title: interaction.toolName ? `Allow ${interaction.toolName}?` : "Allow tool?",
@@ -2159,14 +2174,29 @@ function permissionRequest(interaction: InteractionRequest): ProviderPermissionR
   };
 }
 
+/** Older forms key answers by header; newer ones also write the question text into the same object. */
+function questionHeaders(questions: QuestionItem[]): string[] {
+  const headers = questions.map((question) => question.header ?? question.id);
+  const reserved = new Set([...headers, ...questions.map((question) => question.question), "__proto__"]);
+  return headers.map((header, index) => {
+    const conflicts = questions.some((other, i) => i !== index && (other.question === header || headers[i] === header));
+    if (!conflicts && header !== "__proto__") return header;
+    let ordinal = index + 1;
+    let candidate = `${header} (${ordinal})`;
+    while (reserved.has(candidate)) candidate = `${header} (${++ordinal})`;
+    reserved.add(candidate);
+    return candidate;
+  });
+}
+
 function questionAnswers(
   questions: QuestionItem[],
   response: Extract<ProviderPermissionResponse, { behavior: "allow" }>,
 ): QuestionAnswer[] {
   const answers = objectValue(response.updatedInput?.answers);
-  return questions.map((question) => {
-    const key = question.header ?? question.id;
-    const raw = answers?.[key];
+  const headers = questionHeaders(questions);
+  return questions.map((question, index) => {
+    const raw = answers?.[headers[index]];
     if (typeof raw !== "string" || raw.length === 0) return { id: question.id, selected: [] };
     const labels = (question.options ?? []).map((option) => option.label);
     if (!question.multiSelect) {

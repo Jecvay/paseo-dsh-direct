@@ -1,12 +1,12 @@
 # paseo-dsh-direct — DeepSeek Harness 的 Paseo Provider Plugin
 
-本项目是为 Paseo（v0.11+）打造的第三方 Provider Plugin，旨在提供对本地 DeepSeek Harness（`dsh`）的原生级直连适配（Direct Provider），使 Paseo 用户（涵盖 iOS、Android、Desktop、Web）能直接驱动本地 DSH 智能体，获得平滑的流式响应、原生思考过程、工具审批与会话生命周期管理体验。
+本项目是为 Paseo（v0.16+）打造的第三方 Provider Plugin，旨在提供对本地 DeepSeek Harness（`dsh`）的原生级直连适配（Direct Provider），使 Paseo 用户（涵盖 iOS、Android、Desktop、Web）能直接驱动本地 DSH 智能体，获得平滑的流式响应、原生思考过程、工具审批与会话生命周期管理体验。
 
 本项目是一个 Paseo 外部扩展插件，不是独立运行的 Agent，不侵入修改 Paseo 核心，也不替代 DSH 自身。
 
 ## 核心原则
 
-- **严格遵守 Paseo 0.11 插件规范**：前后端三层分界明确（`server/` 运行于 Daemon 子进程，`client/` 运行于 App 前端，`shared/` 为跨端契约）。客户端代码禁止调用 Node.js 或 DOM 专属 API，必须保证移动端及跨平台兼容。
+- **严格遵守 Paseo 0.16 及以上的插件规范**：前后端三层分界明确（`server/` 运行于 Daemon 子进程，`client/` 运行于 App 前端，`shared/` 为跨端契约）。客户端代码禁止调用 Node.js 或 DOM 专属 API，必须保证移动端及跨平台兼容。
 - **敏感凭证不进入记录与产物**：API 密钥、Telegram bot token、Discord webhook URL/token、GitHub token、私钥、签名密钥等仅通过环境变量或凭证系统注入，禁止硬编码、提交入库，或写入 notes、文档、测试样本、issue/PR、通知及运行日志。说明配置时只写环境变量名、凭证标识或占位符，不附真实值；本地敏感路径也不提交。记录操作与故障前先脱敏，不原样输出完整环境、认证头、凭证文件、带密钥的请求 URL 或客户端异常；Telegram API URL 的 `/bot<token>/` 与 Discord webhook URL 本身都含凭证。排障和检查只报告缺少哪项配置、错误类别及必要的脱敏上下文；排查疑似泄露时也不复述密钥。
 - **直连优先原则**：优先采用 Paseo 的 Direct Provider 接口对接 DSH 内部事件总线/RPC，绕过泛型 ACP 适配器带来的流式 chunk 拆包撕裂与交互能力降级。
 - **开源交付标准**：工程与文档保持自包含、清晰规范，原生适配 `paseo plugin add` 安装机制与 [paseo.sh/plugins](https://paseo.sh/plugins) 官方索引。
@@ -58,14 +58,14 @@ npm run verify:docs
 
 **发版**：插件以 npm 包和 Git 仓库两种来源分发，用户在 Paseo 的 Settings → Plugins → Install Plugin 里安装（见 README「安装」）。发一个版本：
 
-1. 在一个 PR 里升版本号并在 `CHANGELOG.md` 顶部加这个版本的条目：`CHANGELOG.md` 只写面向用户的变更与升级说明，不写测试计数或 `Verified with ...` 验证记录（验证结果记在 PR、commit 或 issue 中）。`major.minor` 跟随 dsh 线（`main` 是当前线，旧线在 `rel/<major.minor>`）。0.2.26 起的版本（`rel/0.1` 旧线沿用原流程）用 `npm version <ver> --no-git-tag-version` 同时更新 `package.json` 与 `package-lock.json`，再运行 `npm run build` 更新 `server/generated-version.ts` 并一起提交；若进入 bridge bundle 的源码（含其 import）变化，也必须重新生成并提交两个生成文件，Publish 前的生成物检查会拒绝过期文件。
+1. 在一个 PR 里升版本号并在 `CHANGELOG.md` 顶部加这个版本的条目：`CHANGELOG.md` 只写面向用户的变更与升级说明，不写测试计数或 `Verified with ...` 验证记录（验证结果记在 PR、commit 或 issue 中）。`major.minor` 跟随 dsh 线（`main` 是当前线，旧线在 `rel/<major.minor>`）。用 `npm version <ver> --no-git-tag-version` 同时更新 `package.json` 与 `package-lock.json`，再运行 `npm run build` 更新 `server/generated-version.ts` 并一起提交；若进入 bridge bundle 的源码（含其 import）变化，也必须重新生成并提交两个生成文件，Publish 前的生成物检查会拒绝过期文件。
 2. 把 PR 合进 `main`，旧线合进对应的 `rel/<major.minor>`。
 3. 合并即发布：CI 发 npm 包并推送 tag `vX.Y.Z`，不需要人推 tag。在 Actions 的 Publish 运行里确认成功，再在 npm 上看到新版本。
 4. 已安装的用户从 Paseo 里更新插件。
 
-**分支策略**：`main` 跟随当前最新 dsh 线开发（现为 0.2 线）；旧线的修复在 `rel/<major.minor>` 分支上发 patch tag（现有 `rel/0.1`，已发 `v0.1.5`）。
+**分支策略**：`main` 跟随当前最新 dsh 线开发（现为 0.3 线）。dsh 0.1 不再维护。
 
-**最低版本**：Paseo（`paseo-plugin.json` 的 `requirements.paseo`，现为 `>=0.11.0`）与 dsh 的下限只在真不兼容时提高：插件离不开的能力旧版本没有，或核心展示（如名字与图标）在旧版本上装不上，并先拿出旧版本不可用的证据。新用到的 Paseo 或 dsh 能力在旧版本上要能降级，不为锦上添花提高下限（理由见 [决策记录](.agents/notes/implemented/process/2026-10-11-raise-version-floors-only-on-real-incompatibility.md)）。
+**最低版本**：Paseo（`paseo-plugin.json` 的 `requirements.paseo`，现为 `>=0.16.0`）与 dsh 的下限只在真不兼容时提高：插件离不开的能力旧版本没有，或核心展示（如名字与图标）在旧版本上装不上，并先拿出旧版本不可用的证据。新用到的 Paseo 或 dsh 能力在旧版本上要能降级，不为锦上添花提高下限（理由见 [决策记录](.agents/notes/implemented/process/2026-10-11-raise-version-floors-only-on-real-incompatibility.md)）。
 
 **发布到 npm**：`.github/workflows/publish.yml` 经 npm Trusted Publishing（OIDC，无长期令牌）发布，带 provenance。它在三种情况下运行：
 
@@ -77,7 +77,7 @@ npm run verify:docs
 
 一次性设置：npmjs.com 包设置 → Trusted Publisher，添加 GitHub Actions，仓库填 `Jecvay/paseo-dsh-direct`，工作流填 `publish.yml`，Allowed actions 勾选 Allow npm publish 与 Allow npm dist-tag（只留默认的 `npm stage publish` 时直接发布会报 `E403 OIDC permission denied`）（理由见 [决策记录](.agents/notes/implemented/process/2026-10-10-publish-via-github-actions-trusted-publishing.md)）。
 
-**手动发布（兜底）**：Actions 不可用时，从 tag 的干净 checkout 发布——`main` 线（当前最新 dsh 线）发布为 `latest`；旧线加 `--tag dsh-<major.minor>`（如 `--tag dsh-0.1`）。下面的生成物与产物门禁适用于 0.2.26 起的版本；`rel/0.1` 旧线没有这些脚本，仍按 `npm ci --include=dev`、`npm run build`、`npm pack --dry-run` 的顺序发布。npm 账号开了 Security Key 两步验证，`npm publish` 只在真实终端里才会给出网页确认地址，否则直接报 `EOTP`；agent 在后台发布时用 `script` 包一层伪终端，从日志里取出 `https://www.npmjs.com/auth/cli/...` 地址交给人在浏览器确认：
+**手动发布（兜底）**：Actions 不可用时，从 tag 的干净 checkout 发布——`main` 线（当前最新 dsh 线）发布为 `latest`；旧线加 `--tag dsh-<major.minor>`（如 `--tag dsh-0.2`）。npm 账号开了 Security Key 两步验证，`npm publish` 只在真实终端里才会给出网页确认地址，否则直接报 `EOTP`；agent 在后台发布时用 `script` 包一层伪终端，从日志里取出 `https://www.npmjs.com/auth/cli/...` 地址交给人在浏览器确认：
 
 ```bash
 git clone --branch <tag> https://github.com/Jecvay/paseo-dsh-direct.git /tmp/paseo-dsh-direct-release
@@ -86,7 +86,7 @@ npm ci --include=dev
 npm run verify:generated
 npm run verify:package
 npm pack --dry-run
-sleep 900 | BROWSER=true script -f -q -c "npm publish --ignore-scripts --tag latest --auth-type=web" /tmp/npm-publish.log   # 旧线改 --tag dsh-0.1
+sleep 900 | BROWSER=true script -f -q -c "npm publish --ignore-scripts --tag latest --auth-type=web" /tmp/npm-publish.log   # 旧线改 --tag dsh-0.2
 grep -o 'https://www.npmjs.com/auth/cli/[a-z0-9-]*' /tmp/npm-publish.log
 ```
 

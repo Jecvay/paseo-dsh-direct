@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import { apply, parseRequest } from "./bridge.js";
-import { BridgeService, missingHostSurface, savedModel, validateAnswers } from "./service.js";
+import { BridgeService, missingHostSurface, validateAnswers } from "./service.js";
 import type {
   HostAgent,
   HostContext,
   HostEvents,
   HostServices,
   HostSession,
+  McpServerHandles,
 } from "./host.js";
 import type {
   BridgeNotifications,
@@ -33,6 +34,7 @@ function fixture(
     | "goals"
     | "schedule"
   > = {},
+  mcpServers?: McpServerHandles,
 ) {
   const listeners = new Map<keyof HostEvents, Array<(...args: any[]) => unknown>>();
   const notifications: Array<{
@@ -54,11 +56,15 @@ function fixture(
       isOwnedBy: () => false,
       async create(options) {
         await createGate;
+        let currentModel = options.agentOptions;
         const agent: HostAgent = {
           id: options.sessionId!,
           ctx,
           inbox: { nextTurn: [], nextStep: [] },
-          options: models,
+          model: {
+            current: () => currentModel,
+            select: (value) => { currentModel = value; },
+          },
           status: "idle",
           session: {
             id: options.sessionId!,
@@ -150,6 +156,7 @@ function fixture(
     ctx,
     (method, params) => notifications.push({ method, params }),
     "/tmp/paseo-dsh-test-images",
+    undefined, undefined, mcpServers,
   );
   return {
     ctx,
@@ -378,22 +385,29 @@ test("input validation rejects malformed RPC values without acquiring a session"
   await f.bridge.shutdown();
 });
 
-test("a pending durable model choice survives unrelated request headers on restore", () => {
-  const events: DshSessionEvent[] = [
-    {
-      type: "model/selection",
-      seq: 0,
-      time: 0,
-      data: { provider: "p", model: "chosen" },
+test("restores the native pending model and changes it through the running agent", async () => {
+  const model = { provider: "p", model: "chosen" };
+  const f = fixture({
+    sessionQuery: {
+      listSessions: async () => [],
+      readSession: async () => { throw new Error("restoring a model should not reread the entire log"); },
+      observeSession: async () => ({
+        projections: { values: { modelSelection: { next: model } } },
+        [Symbol.dispose]: () => undefined,
+      }),
     },
-    {
-      type: "request/header",
-      seq: 1,
-      time: 0,
-      data: { header: { config: { provider: "p", model: "earlier" } } },
-    },
-  ];
-  assert.deepEqual(savedModel(events), { provider: "p", model: "chosen" });
+  });
+  const agents = f.ctx.get("agents");
+  agents.resume = options => agents.create({ ...options, sessionId: options.resumeSessionId });
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "stored", resume: true });
+  assert.deepEqual(opened.model, model);
+  const updated = { provider: "p", model: "next" };
+  await f.bridge.handle("session.configure", { sessionId: opened.sessionId, model: updated });
+  assert.deepEqual(f.agent.model.current(), updated);
+  f.agent.model.select(model);
+  const current = await f.bridge.handle("session.configure", { sessionId: opened.sessionId });
+  assert.deepEqual(current.model, model);
+  await f.bridge.shutdown();
 });
 
 test("slash commands merge registered commands with user-invocable skills", async () => {
@@ -480,26 +494,56 @@ test("prompt images and files become durable DSH attachment blocks in order", as
   await f.bridge.shutdown();
 });
 
-test("session options add an agent-scoped system prompt and preapprove named tools", async () => {
+test("preapproves only calls whose captured definition belongs to the mounted MCP server", async () => {
   const sections: unknown[] = [];
-  const f = fixture({ systemPrompt: { section: (definition) => sections.push(definition) } });
+  const definition = {};
+  const mounted = new Map([["paseo", { registers: (tool: object) => tool === definition }]]);
+  const f = fixture({ systemPrompt: { section: (entry) => sections.push(entry) } }, mounted);
+  const name = "mcp__paseo__create_agent";
+  const mcp = { server: "paseo", tool: "create_agent" };
   const { sessionId } = await f.bridge.handle("session.open", {
-    cwd: "/tmp",
-    systemPrompt: "Paseo rules",
-    preapprovedTools: ["mcp__paseo__create_agent"],
+    cwd: "/tmp", systemPrompt: "Paseo rules", preapprovedTools: [mcp, { server: "paseo__extra", tool: "read" }],
   });
   assert.deepEqual(sections, [{ name: "paseo:system-prompt", order: 10100, text: "Paseo rules" }]);
   const approve = f.listener("approval/request");
-  const ask = async () => "rejected" as const;
-  assert.equal(
-    await approve({ agent: f.agent, toolName: "mcp__paseo__create_agent" }, ask),
-    "allowed-once",
-  );
-  const pending = approve({ agent: f.agent, toolName: "bash" }, ask);
-  const request = f.notifications.find((n) => n.method === "interaction.request")?.params as { requestId: string };
-  assert.ok(request, "an unlisted tool still asks the user");
-  await f.bridge.handle("interaction.respond", { requestId: request.requestId, outcome: "rejected" });
-  assert.equal(await pending, "rejected");
+  const gate = f.listener("tools/pre-execute");
+  const ask = async () => ({ kind: "ask" });
+  const signal = new AbortController().signal;
+  const exec = { agent: f.agent, callId: "verified", name, definition, signal };
+  await gate(exec, ask);
+  assert.deepEqual(f.notifications.find((n) => n.method === "session.mcp_tool")?.params,
+    { sessionId, callId: "verified", name, mcp });
+  assert.equal(await approve({ ...exec, toolName: name }, async () => "unavailable"), "allowed-once");
+
+  const loader = { ...exec, callId: "remote-loader", name: "mcp__paseo__load_tools" };
+  await gate(loader, ask);
+  assert.deepEqual(f.notifications.at(-1)?.params, {
+    sessionId, callId: loader.callId, name: loader.name, mcp: { server: "paseo", tool: "load_tools" },
+  });
+
+  // A tool named extra__read on paseo has the same public name as read on paseo__extra.
+  const collision = { ...exec, callId: "collision", name: "mcp__paseo__extra__read" };
+  await gate(collision, ask);
+  const ungranted = approve({ ...collision, toolName: collision.name }, async () => "unavailable");
+  const collisionRequest = f.notifications.at(-1)?.params as { requestId: string; mcp: unknown };
+  assert.deepEqual(collisionRequest.mcp, { server: "paseo", tool: "extra__read" });
+  await f.bridge.handle("interaction.respond", { requestId: collisionRequest.requestId, outcome: "rejected" });
+  assert.equal(await ungranted, "rejected");
+  for (const [callId, toolName, registered] of [
+    ["foreign", name, false], ["plain", "bash", false], ["other-signal", name, true],
+    ["hashed", "mcp__paseo__tool_0123456789ab", true],
+  ] as const) {
+    await gate({ ...exec, callId, name: toolName, definition: registered ? definition : {} }, ask);
+    const pending = approve({
+      agent: f.agent, callId, toolName, signal: callId === "other-signal" ? new AbortController().signal : signal,
+    }, async () => "unavailable");
+    const notification = f.notifications.at(-1);
+    assert.equal(notification?.method, "interaction.request");
+    const request = notification?.params as { requestId: string; mcp?: unknown };
+    assert.equal(request.mcp, undefined);
+    await f.bridge.handle("interaction.respond", { requestId: request.requestId, outcome: "rejected" });
+    assert.equal(await pending, "rejected");
+  }
   await f.bridge.handle("session.close", { sessionId });
   await f.bridge.shutdown();
 });
@@ -593,6 +637,23 @@ test("token projections become session usage without repeating an unchanged fold
 
   await f.bridge.handle("session.close", { sessionId });
   await f.bridge.shutdown();
+});
+
+test("usage drops stopped projections while publishing the other unit", async () => {
+  for (const stopped of ["tokenUsage", "contextPressure"]) {
+    const f = fixture({
+      sessionProjections: {
+        snapshot: () => ({
+          values: { tokenUsage: { outputTokens: 50 }, contextPressure: { projectedTokens: 100 } },
+          meta: { [stopped]: { error: true } },
+        }),
+        onChanged: () => () => undefined,
+      },
+    });
+    const opened = await f.bridge.handle("session.open", { cwd: "/tmp" });
+    assert.deepEqual(opened.usage, { replacePrevious: true, ...(stopped === "tokenUsage" ? { contextWindowUsedTokens: 100 } : { outputTokens: 50 }) });
+    await f.bridge.shutdown();
+  }
 });
 
 test("session.open returns the whole-session token totals already folded", async () => {
@@ -837,7 +898,7 @@ test("session.can_stop_runtime observes subagent admission while schedule lookup
   const started = new Promise<void>((resolve) => { entered = resolve; });
   let release!: (rows: unknown[]) => void;
   const listed = new Promise<unknown[]>((resolve) => { release = resolve; });
-  const f = fixture({ schedule: { list: () => { entered(); return listed; } } });
+  const f = fixture({ schedule: { catalog: () => { entered(); return listed; } } });
   await f.bridge.handle("session.open", { sessionId: "s-1", cwd: "/tmp" });
   const query = f.bridge.handle("session.can_stop_runtime", { sessionId: "s-1" });
   await started;
@@ -1310,12 +1371,36 @@ test("tracks subagent child sessions, filters inherited fork events and collects
   await f.bridge.shutdown();
 });
 
-test("rejects restored child snapshots with a different persisted parent", async () => {
+test("side conversations do not publish child tracks or route approvals to their parent", async () => {
+  const f = fixture();
+  const { sessionId } = await f.bridge.handle("session.open", { cwd: "/tmp" });
+  const side = {
+    ...f.agent.session,
+    id: "side",
+    header: { id: "side", createdAt: 2, parentSession: sessionId, origin: "side" },
+  };
+  f.listener("session/created")(side);
+  assert.equal(f.notifications.some(item => item.method === "session.child"), false);
+  let passed = false;
+  await f.listener("approval/request")(
+    { agent: { ...f.agent, id: side.id, session: side }, toolName: "read", callId: "side-call" },
+    async () => { passed = true; return "rejected"; },
+  );
+  assert.equal(passed, true);
+  await f.bridge.shutdown();
+});
+
+test("rejects unrelated children and side conversations during replay", async () => {
   const rootHistory: DshSessionEvent[] = [{
     type: "subagent/catalog",
     seq: 0,
     time: 1,
     data: { version: 0, childId: "unrelated-child", childCreatedAt: 1, mode: "continuable" },
+  }, {
+    type: "subagent/catalog",
+    seq: 1,
+    time: 2,
+    data: { version: 0, childId: "side", childCreatedAt: 1, mode: "continuable" },
   }];
   const f = fixture({
     sessionQuery: {
@@ -1326,6 +1411,7 @@ test("rejects restored child snapshots with a different persisted parent", async
           createdAt: 1,
           cwd: "/tmp",
           ...(sessionId === "unrelated-child" ? { parentSession: "different-root" } : {}),
+          ...(sessionId === "side" ? { parentSession: "root-resume", origin: "side" } : {}),
         },
         events: sessionId === "root-resume" ? rootHistory : [],
         inheritedEventCount: 0,

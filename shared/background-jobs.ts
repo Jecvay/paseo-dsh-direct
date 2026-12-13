@@ -1,4 +1,4 @@
-import { defineRpc, type PluginSubscriptionContract } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { MAX_BRIDGE_JOB_OUTPUT_BYTES } from "./bridge-protocol.js";
 
@@ -10,27 +10,6 @@ export const JOBS_PILL_ICON = "Terminal";
 
 /** Maximum retained UTF-8 preview window pushed to the client popover and panel per job. */
 export const MAX_JOB_OUTPUT_PREVIEW_BYTES = MAX_BRIDGE_JOB_OUTPUT_BYTES;
-
-/**
- * Construct a `PluginSubscriptionContract` without calling `@getpaseo/plugin`'s
- * runtime `defineSubscription` at module load time, so Paseo 0.11–0.15 hosts
- * (which do not export `defineSubscription`) can still load the plugin and
- * degrade gracefully.
- */
-function defineCompatibleSubscription<
-  InputSchema extends z.ZodType,
-  EventSchema extends z.ZodType,
->(definition: {
-  name: string;
-  input: InputSchema;
-  event: EventSchema;
-}): PluginSubscriptionContract<InputSchema, EventSchema> {
-  return {
-    name: definition.name,
-    input: definition.input,
-    event: definition.event,
-  };
-}
 
 export const backgroundJobStatusSchema = z.enum([
   "running",
@@ -122,14 +101,14 @@ export const stopAgentJobResultSchema = z.object({
 export type StopAgentJobResult = z.infer<typeof stopAgentJobResultSchema>;
 
 /** Global lightweight count feed used to register and update per-agent composer pills. */
-export const watchAgentJobsSummaries = defineCompatibleSubscription({
+export const watchAgentJobsSummaries = defineSubscription({
   name: "dsh.jobs.summaries",
   input: z.object({}),
   event: agentJobsSummariesEventSchema,
 });
 
 /** Per-agent job roster streamed while the popover, bottom sheet, or resident panel is open. */
-export const watchAgentJobs = defineCompatibleSubscription({
+export const watchAgentJobs = defineSubscription({
   name: "dsh.jobs.agent",
   input: z.object({
     agentId: z.string().min(1),
@@ -138,7 +117,7 @@ export const watchAgentJobs = defineCompatibleSubscription({
 });
 
 /** Demand-driven non-consuming output preview streamed while one job is inspected. */
-export const watchAgentJobOutput = defineCompatibleSubscription({
+export const watchAgentJobOutput = defineSubscription({
   name: "dsh.jobs.output",
   input: z.object({
     agentId: z.string().min(1),

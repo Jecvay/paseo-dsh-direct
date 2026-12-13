@@ -78,7 +78,7 @@ export class SubagentSettings {
       throw new Error("Invalid DSH settings revision");
     const raw = entry.options.config ?? {};
     const config = record(raw);
-    const initialized = Object.hasOwn(config, "enabled") || Object.hasOwn(config, "allowedModels");
+    const initialized = ["enabled", "allowedModels", "defaultModel"].some(key => Object.hasOwn(config, key));
     const selection = validateSelection(descriptor.value);
     const revision = createHash("sha256").update(JSON.stringify(canonical({
       profile: this.profile,

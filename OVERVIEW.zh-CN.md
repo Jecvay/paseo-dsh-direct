@@ -4,8 +4,8 @@
 
 ## 运行要求
 
-- Paseo 0.11.0 或更高版本。
-- 在运行 Paseo daemon 的机器上已安装并配置 DeepSeek Harness `dsh`（`0.2.x`；模型 API 密钥与配置由 `dsh` 从自身配置读取）。在 Windows 上，若 `PATH` 中没有 `dsh`，插件会自动探测已安装的 DSH Desktop 内置 `dsh`。
+- Paseo 0.16.0 或更高版本。
+- 在运行 Paseo daemon 的机器上已安装并配置 DeepSeek Harness `dsh`（`0.3.x`；模型 API 密钥与配置由 `dsh` 从自身配置读取）。在 Windows 上，若 `PATH` 中没有 `dsh`，插件会自动探测已安装的 DSH Desktop 内置 `dsh`。
 
 ## 核心能力
 
@@ -16,7 +16,7 @@
 - **命令与 MCP 透传**：将 DSH 斜杠命令与技能映射至 Paseo 的 `/` 菜单，并把 Paseo 的 stdio 与 streamable HTTP MCP 服务器挂载进 DSH。
 - **用量与指标**：在 Paseo 的用量区显示 token 与上下文窗口占用，提供目标、计划模式、权限与压缩时间线卡片；在 Paseo 0.17.2 及以上版本还会显示回合指标（模型、耗时、token、缓存命中率）和会话指标（累计回合数、token、缓存命中率）。
 - **提供方品牌标识**：在 Paseo 的提供方列表中显示 DSH 名称与图标。
-- **空闲安全回收（Paseo 0.14+）**：仅在 DSH 报告没有待处理工作（运行中的智能体、收件箱消息、维护任务、后台作业、子代理完成通知、目标或提醒）时才允许 Paseo 回收空闲会话进程；再次发送消息会自动恢复同一原生 DSH 会话。
+- **空闲安全回收**：仅在 DSH 报告没有待处理工作（运行中的智能体、收件箱消息、维护任务、后台作业、子代理完成通知、目标或提醒）时才允许 Paseo 回收空闲会话进程；再次发送消息会自动恢复同一原生 DSH 会话。
 
 ## 进程与环境说明
 
@@ -24,6 +24,6 @@
 - **可执行文件查找顺序**：依次检查环境变量 `PASEO_DSH_EXECUTABLE`、DeepSeek Harness 设置页的 `Executable` 字段、Paseo 配置 `agents.providers.dsh-pi.command`，以及 `PATH` 中的 `dsh`（Windows 上回退至 DSH Desktop 内置 `dsh`）。
 - **Profile**：默认运行 `dsh --profile paseo`。当 `<DSH_HOME>/profiles/paseo` 不存在时，插件会运行一次 `dsh --profile paseo --from-default-profile web --dump-config` 来创建它（`DSH_HOME` 默认 `~/.dsh`）。设置环境变量 `PASEO_DSH_PROFILE` 或 DeepSeek Harness 设置页的 `Profile` 字段（环境变量优先）可改用其他已有 profile；若所选 profile 不存在，会直接报错，不会自动创建。
 - **插件读取的环境变量**：`PASEO_DSH_EXECUTABLE`、`PASEO_DSH_PROFILE` 与 `DSH_HOME`（用于定位 profile 目录）。
-- **设置页**：支持配置 `Executable`、`Profile`、`Startup timeout`（`1`–`600` 秒，默认 `15` 秒等待桥接就绪信号；冷启动较慢时可设 `120`–`300`，但 Paseo 自身的首次连接时限仍可能先生效），以及在 **Subagents** 下搜索和勾选子代理可用模型。超时错误会点名该设置，`paseo provider diagnostic dsh-pi` 会报告当前生效值。改动对新会话或新启动的桥接生效。当 DSH profile 尚未显式配置子代理模型时，插件首次会默认全选当前可用模型并写入该 profile；已有配置保持不变，后续新增模型需手动勾选。若当前 profile 未提供可写的子代理设置，页面会提示该项不可用。
+- **设置页**：支持配置 `Executable`、`Profile`、`Startup timeout`（`1`–`600` 秒，默认 `15` 秒等待桥接就绪信号；冷启动较慢时可设 `120`–`300`，但 Paseo 自身的首次连接时限仍可能先生效），以及在 **Subagents** 下搜索和勾选子代理可用模型。超时错误会点名该设置，`paseo provider diagnostic dsh-pi` 会报告当前生效值。连接设置对新启动的桥接生效。子代理设置在会话进程收到更新后对下一次委派生效。当 DSH profile 尚未显式配置子代理模型时，插件首次会默认全选当前可用模型并写入该 profile；已有配置保持不变，后续新增模型需手动勾选。若当前 profile 未提供可写的子代理设置，页面会提示该项不可用。
 - **传递给 `dsh` 的环境**：子进程继承 Paseo daemon 的环境变量，以及 Paseo 传入的提供方（provider）或会话级环境变量。
 - **网络行为**：插件本身不发起任何网络请求，模型 API 请求均由 `dsh` 按用户自身配置发出。

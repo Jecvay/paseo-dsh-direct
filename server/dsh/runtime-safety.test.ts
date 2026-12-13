@@ -18,7 +18,7 @@ function makeAgent(
   return {
     id,
     ctx,
-    options: { provider: "deepseek", model: "deepseek-chat" },
+    model: { current: () => undefined, select: () => undefined },
     status: options.status ?? "idle",
     ...(options.includeInbox === false
       ? {}
@@ -314,7 +314,7 @@ test("canStopSessionRuntime vetoes armed active goals and active schedules, whil
       get: () => goalState,
     },
     schedule: {
-      list: async () => schedules,
+      catalog: async () => schedules,
     },
   });
 
@@ -460,7 +460,7 @@ test("runtime safety rechecks work admitted during schedule reads", async (t) =>
       const harness = makeHarness({
         jobs: { list: () => jobRunning ? [{ id: "late", status: "running" }] : [] },
         goals: { get: () => goalArmed ? { phase: "active", activation: "armed" } : undefined },
-        schedule: { list: () => { entered.resolve(); return listing.promise; } },
+        schedule: { catalog: () => { entered.resolve(); return listing.promise; } },
       });
       const input = {
         ...safetyInput(harness),
@@ -505,7 +505,7 @@ test("runtime inspection protects unrelated agents and permits idle peers", asyn
       const harness = makeHarness({
         goals: { get: (agent) => agent.id === "peer" && kind === "goal"
           ? { phase: "active", activation: "armed" } : undefined },
-        schedule: { list: async ({ sessionId }) => sessionId === "peer" && kind === "schedule" ? [{ id: "peer-schedule" }] : [] },
+        schedule: { catalog: async () => kind === "schedule" ? [{ id: "peer-schedule" }] : [] },
       });
       harness.live.set("peer", makeAgent("peer", harness.ctx, {
         status: kind === "running" ? "running" : "idle",
@@ -556,33 +556,20 @@ test("runtime safety protects live peers, unowned jobs, and jobs of detaching ow
   );
 });
 
-test("canStopSessionRuntime inspects DSH 0.2.2 schedule.catalog and rejects unverifiable list shapes", async () => {
+test("runtime safety requires a complete schedule catalog and only accepts settled tasks", async () => {
   let catalogEntries: unknown[] = [];
   const catalogHarness = makeHarness({
-    schedule: {
-      catalog: async () => catalogEntries,
-      list: async () => {
-        throw new Error("schedule.list must not run when schedule.catalog exists");
-      },
-    },
+    schedule: { catalog: async () => catalogEntries },
   });
   assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), true);
-
-  const catalogOnlyHarness = makeHarness({
-    schedule: {
-      catalog: async () => [{ id: "sched-ended", status: "ended" }],
-    },
-  });
-  assert.equal(await canStopSessionRuntime(safetyInput(catalogOnlyHarness)), true);
 
   catalogEntries = [
     { id: "sched-paused", status: "paused" },
     { id: "sched-ended", status: "ended" },
-    { id: "sched-legacy-inactive", status: "inactive" },
   ];
   assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), true);
 
-  catalogEntries = [{ id: "sched-legacy-exec", status: "inactive", executionActive: true }];
+  catalogEntries = [{ id: "sched-legacy", status: "inactive" }];
   assert.equal(await canStopSessionRuntime(safetyInput(catalogHarness)), false);
 
   catalogEntries = [{ id: "sched-active", status: "active" }];
@@ -602,20 +589,12 @@ test("canStopSessionRuntime inspects DSH 0.2.2 schedule.catalog and rejects unve
   });
   assert.equal(await canStopSessionRuntime(safetyInput(unknownJobHarness)), false);
 
-  // Legacy hosts return arrays; an unknown page shape cannot be verified.
-  const pageObjectHarness = makeHarness({
-    schedule: {
-      list: async () => ({ items: [], shown: 0, total: 0, limit: 100, offset: 0 }),
-    },
-  });
-  assert.equal(await canStopSessionRuntime(safetyInput(pageObjectHarness)), false);
-
-  const legacyEmptyListHarness = makeHarness({
-    schedule: {
-      list: async () => [],
-    },
-  });
-  assert.equal(await canStopSessionRuntime(safetyInput(legacyEmptyListHarness)), true);
+  // A session-scoped list cannot establish that the whole process is idle.
+  const listOnly = { list: async () => [] };
+  const missingCatalog = makeHarness({ schedule: listOnly as HostServices["schedule"] });
+  assert.equal(await canStopSessionRuntime(safetyInput(missingCatalog)), false);
+  const failedCatalog = makeHarness({ schedule: { catalog: async () => { throw new Error("offline"); } } });
+  assert.equal(await canStopSessionRuntime(safetyInput(failedCatalog)), false);
 });
 
 test("root-scoped external runs settle only their own root and ignore late ends", () => {
@@ -661,10 +640,7 @@ test("unrelated agent work admitted during schedule reads vetoes process stop", 
       const harness = makeHarness({
         goals: { get: (agent) => agent.id === "peer" && armed
           ? { phase: "active", activation: "armed" } : undefined },
-        schedule: { list: async ({ sessionId }) => {
-          if (sessionId === "root-1") { entered.resolve(); return listing.promise; }
-          return kind === "schedule" && armed ? [{ id: "late-peer-schedule" }] : [];
-        } },
+        schedule: { catalog: async () => { entered.resolve(); return listing.promise; } },
       });
       const peer = makeAgent("peer", harness.ctx);
       harness.live.set(peer.id, peer);
@@ -673,7 +649,7 @@ test("unrelated agent work admitted during schedule reads vetoes process stop", 
       if (kind === "running") peer.status = "running";
       if (kind === "maintenance") peer.whenIdle = async () => { await maintenance.promise; };
       armed = true;
-      listing.resolve([]);
+      listing.resolve(kind === "schedule" ? [{ status: "active" }] : []);
       assert.equal(await query, false);
       maintenance.resolve();
     });

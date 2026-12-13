@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Use this line with dsh 0.3.x and Paseo 0.16.0 or later. For the npm CLI, dsh 0.3.0-rc.1 requires Node `^24.22.3 || >=26.13.1`. Users staying on dsh 0.2.x can pin `npm:paseo-dsh-direct@0.2.31`. Support for dsh 0.1.x has ended.
+- Respect the profile’s default child model and explicit model selection settings. Running and restored sessions use the updated choices once their DSH process receives them.
+- Keep answers to questions with a shared heading distinct across supported Paseo clients and identify MCP tools in approvals and the timeline.
+- Omit failed usage readings and keep DSH side conversations out of the subagent track.
+
 ## 0.2.31
 
 - Stop `dsh --profile paseo` children from accumulating after a session bridge fails or is replaced. The plugin now tracks every bridge it creates, closes all of them when the connection closes, keeps a failed session answerable so Paseo can release its runtime, and lets the same agent open again instead of failing with `Session already exists`.
