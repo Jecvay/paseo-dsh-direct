@@ -163,10 +163,8 @@ test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_
     fixture.script(body => {
       if (!collectJob) return { text: "background-collected" };
       collectJob = false;
-      const history = JSON.stringify(body.messages);
-      const jobId = history.match(/bash-[a-f0-9]+/)?.[0];
-      assert.ok(jobId, "background job id must be returned by real DSH");
-      return { tool: tools.find((name: string) => /(?:^|__)job_output$/.test(name)), args: { job_id: jobId, wait: true } };
+      assert.ok(JSON.stringify(body.messages).includes(liveJob.id), "DSH returned the same job ID to the model and Paseo");
+      return { tool: tools.find((name: string) => /(?:^|__)job_output$/.test(name)), args: { job_id: liveJob.id, wait: true } };
     });
     await run("fixture-collect-job");
     await eventually("completed background job allows stop", () => candidate().canStopRuntime());

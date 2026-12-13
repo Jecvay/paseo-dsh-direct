@@ -631,7 +631,6 @@ test("client entry adapts across partial hosts, 0.16-0.18 Explorer, 0.19 strict 
     ],
   });
   const evaluate = new Function("require", "module", "exports", bundled.outputFiles[0].text);
-  const realPlugin = require("@getpaseo/plugin") as Record<string, unknown>;
   const noop = () => undefined;
 
   const staticModules: Record<string, unknown> = {
@@ -682,7 +681,6 @@ test("client entry adapts across partial hosts, 0.16-0.18 Explorer, 0.19 strict 
     const expectsPanelRegistered = hasAddAgentPanel && (hasOpenPanel || hasWorkspaceLayout);
 
     const customRequire = (specifier: string) => {
-      if (specifier === "@getpaseo/plugin") return realPlugin;
       if (specifier in staticModules) return staticModules[specifier];
       return require(specifier);
     };

@@ -239,7 +239,7 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
 }
 
 /**
- * Availability of the local dsh for Paseo 0.11+ provider listings. A dsh that
+ * Availability of the local dsh for Paseo provider listings. A dsh that
  * does not answer `--version` is unavailable; a version outside the plugin's
  * major.minor line stays available with the same warning the session timeline
  * shows, since only DSH's own handshake can reject a session. The report also
@@ -2196,7 +2196,7 @@ function questionAnswers(
   const answers = objectValue(response.updatedInput?.answers);
   const headers = questionHeaders(questions);
   return questions.map((question, index) => {
-    const raw = answers?.[headers[index]] ?? answers?.[question.question] ?? answers?.[question.header ?? question.id];
+    const raw = answers?.[headers[index]];
     if (typeof raw !== "string" || raw.length === 0) return { id: question.id, selected: [] };
     const labels = (question.options ?? []).map((option) => option.label);
     if (!question.multiSelect) {

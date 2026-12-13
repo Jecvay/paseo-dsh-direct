@@ -36,8 +36,7 @@ export interface HostAgent {
     readonly nextTurn: readonly unknown[];
     readonly nextStep: readonly unknown[];
   };
-  options: ModelSelection;
-  model: { select(selection: ModelSelection): void };
+  model: { current(): ModelSelection | undefined; select(selection: ModelSelection): void };
   status: "idle" | "running";
   followup(message: unknown): void;
   steer(message: unknown): void;

@@ -53,7 +53,6 @@ interface PendingInteraction {
 }
 interface RecordEntry {
   handle: HostHandle;
-  model?: ModelSelection;
   preset?: string;
   /**
    * Root-session steer inputs awaiting their committed `user/message`, keyed by
@@ -73,8 +72,7 @@ function registeredMcpTool(servers: McpServerHandles, definition: object, name: 
     const prefix = `mcp__${server}__`;
     if (!name.startsWith(prefix) || !handle.registers(definition)) continue;
     const tool = name.slice(prefix.length);
-    // DSH synthesizes load_tools for on-demand servers. It is not a remote tool identity.
-    if (tool !== "load_tools" && /^[A-Za-z0-9_-]+$/u.test(tool)) return { server, tool };
+    if (/^[A-Za-z0-9_-]+$/u.test(tool)) return { server, tool };
   }
   return undefined;
 }
@@ -1143,14 +1141,11 @@ export class BridgeService {
           entry.preset = await this.ctx
             .get("agentPresets")
             .select(agent, preset);
-        if (model) {
-          agent.model.select(model);
-          entry.model = model;
-        }
+        if (model) agent.model.select(model);
         if (permissionPreset)
           await this.setPermissionPreset(agent, permissionPreset);
         result = {
-          model: entry.model,
+          model: agent.model.current(),
           preset: entry.preset,
           permissionPreset: this.ctx
             .get("permissionPresets")
@@ -1266,7 +1261,7 @@ export class BridgeService {
     parts: PromptPart[],
   ): Promise<object[]> {
     if (parts.some((part) => part.type === "image")) {
-      const model = this.owned.get(String(agent.id))?.model;
+      const model = agent.model.current();
       const info = model
         ? await this.ctx.get("llm").resolveModelInfo?.(model.provider, model.model)
         : undefined;
@@ -1546,7 +1541,6 @@ export class BridgeService {
         await this.setPermissionPreset(handle.agent, params.permissionPreset);
       this.owned.set(id, {
         handle,
-        model,
         preset: preset.id,
         steerCorrelations: new Map(),
       });
@@ -1558,7 +1552,7 @@ export class BridgeService {
       return {
         sessionId: id,
         cwd: handle.agent.session.header.cwd ?? params.cwd,
-        model,
+        model: handle.agent.model.current() ?? model,
         preset: preset.id,
         permissionPreset: this.ctx
           .get("permissionPresets")

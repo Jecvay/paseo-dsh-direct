@@ -2,7 +2,7 @@
 
 Plugin 0.3.x supports dsh 0.3.x and requires Paseo 0.16.0 or later. The development SDK is `@getpaseo/plugin@0.21.2`. Linux Daemon integration tests pair dsh `0.3.0-rc.1` with Paseo `0.16.0` and `0.21.2`. Tests on both hosts check that injected MCP tools reach the model catalog. They also exercise live Jobs output and cancellation, idle cleanup, native session recovery, and plan review using a loopback model. Desktop and mobile rendering have not been tested on this release line. The npm build of this dsh release requires Node `^24.22.3 || >=26.13.1`.
 
-The provider probes the configured executable. A different or unreadable dsh version produces a warning. The bridge checks the profile’s required services at startup. Jobs subscriptions are available throughout the supported range. Logs open in Explorer on Paseo 0.16–0.18 and beside the conversation on newer desktop hosts. Paseo 0.20+ accepts the job ID as a panel parameter. Turn and session metrics require the negotiated `session.metrics` capability.
+The provider probes the configured executable. A different or unreadable dsh version produces a warning. The bridge checks the profile’s required services at startup. Jobs subscriptions are available throughout the supported range. Logs open in Explorer on Paseo 0.16–0.18 and beside the conversation on newer desktop hosts. Paseo 0.20+ accepts the job ID as a panel parameter. Completed turns carry available turn metrics. The provider sends cumulative session metrics when the host negotiates `session.metrics`.
 
 ## npm releases and dist-tags
 

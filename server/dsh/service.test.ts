@@ -56,12 +56,15 @@ function fixture(
       isOwnedBy: () => false,
       async create(options) {
         await createGate;
+        let currentModel = options.agentOptions;
         const agent: HostAgent = {
           id: options.sessionId!,
           ctx,
           inbox: { nextTurn: [], nextStep: [] },
-          options: models,
-          model: { select: () => undefined },
+          model: {
+            current: () => currentModel,
+            select: (value) => { currentModel = value; },
+          },
           status: "idle",
           session: {
             id: options.sessionId!,
@@ -399,10 +402,11 @@ test("restores the native pending model and changes it through the running agent
   const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "stored", resume: true });
   assert.deepEqual(opened.model, model);
   const updated = { provider: "p", model: "next" };
-  let selected;
-  f.agent.model.select = value => { selected = value; };
   await f.bridge.handle("session.configure", { sessionId: opened.sessionId, model: updated });
-  assert.deepEqual(selected, updated);
+  assert.deepEqual(f.agent.model.current(), updated);
+  f.agent.model.select(model);
+  const current = await f.bridge.handle("session.configure", { sessionId: opened.sessionId });
+  assert.deepEqual(current.model, model);
   await f.bridge.shutdown();
 });
 
@@ -510,6 +514,12 @@ test("preapproves only calls whose captured definition belongs to the mounted MC
   assert.deepEqual(f.notifications.find((n) => n.method === "session.mcp_tool")?.params,
     { sessionId, callId: "verified", name, mcp });
   assert.equal(await approve({ ...exec, toolName: name }, async () => "unavailable"), "allowed-once");
+
+  const loader = { ...exec, callId: "remote-loader", name: "mcp__paseo__load_tools" };
+  await gate(loader, ask);
+  assert.deepEqual(f.notifications.at(-1)?.params, {
+    sessionId, callId: loader.callId, name: loader.name, mcp: { server: "paseo", tool: "load_tools" },
+  });
 
   // A tool named extra__read on paseo has the same public name as read on paseo__extra.
   const collision = { ...exec, callId: "collision", name: "mcp__paseo__extra__read" };

@@ -18,8 +18,7 @@ function makeAgent(
   return {
     id,
     ctx,
-    options: { provider: "deepseek", model: "deepseek-chat" },
-    model: { select: () => undefined },
+    model: { current: () => undefined, select: () => undefined },
     status: options.status ?? "idle",
     ...(options.includeInbox === false
       ? {}

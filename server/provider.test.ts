@@ -1404,7 +1404,7 @@ describe("dsh provider", () => {
         ["mcp__unknown__read", undefined],
         ["mcp__docs__private__read", { server: "docs__private", tool: "read" }],
         ["mcp__docs__some_tool_0123456789ab", undefined],
-        ["mcp__docs__load_tools", undefined],
+        ["mcp__docs__load_tools", { server: "docs", tool: "load_tools" }],
       ] as const;
       for (const [name, expected] of tools) {
         bridge.notify("session.event", {
@@ -2320,31 +2320,33 @@ describe("dsh provider runtime safety", () => {
 });
 
 describe("dsh provider question answers", () => {
-  for (const host of ["header-only", "question text"]) {
+  for (const host of ["header-only", "header and question text", "partial response"]) {
     it(`keeps same-header answers distinct on a ${host} host`, async () => {
       const bridge = new FakeBridge();
       const { connection, events } = await openSession(bridge, ["permission"]);
       try {
         bridge.notify("interaction.request", {
           sessionId: "native-new", requestId: "question-1", kind: "questions", questions: [
-            { id: "one", header: "Check", question: "Which branch?" },
-            { id: "two", header: "Check", question: "Which tag?" },
+            { id: "one", header: "Check", question: "Which revision?" },
+            { id: "two", header: "Check", question: "Which revision?" },
           ],
         });
         const permission = events.find((event) => event.type === "session.permission");
         const questions = permission?.request.input?.questions;
         assert.ok(Array.isArray(questions));
         assert.deepEqual(questions.map((q) => q && typeof q === "object" && "header" in q && q.header), ["Check (1)", "Check (2)"]);
+        const answers: Record<string, string> = { "Check (2)": "v1" };
+        if (host !== "partial response") answers["Check (1)"] = "main";
+        if (host !== "header-only") answers["Which revision?"] = "v1";
         await connection.send({
           type: "session.permission", sessionId: "paseo-1", permissionId: "question-1",
-          response: { behavior: "allow", updatedInput: { answers: host === "header-only"
-            ? { "Check (1)": "main", "Check (2)": "v1" }
-            : { Check: "v1", "Which branch?": "main", "Which tag?": "v1" } } },
+          response: { behavior: "allow", updatedInput: { answers } },
         });
         await tick();
         assert.deepEqual(bridge.calls.find((call) => call.method === "interaction.respond")?.params, {
           requestId: "question-1", answers: [
-            { id: "one", selected: [], custom: "main" }, { id: "two", selected: [], custom: "v1" },
+            { id: "one", selected: [], ...(host !== "partial response" && { custom: "main" }) },
+            { id: "two", selected: [], custom: "v1" },
           ],
         });
       } finally {

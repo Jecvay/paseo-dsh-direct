@@ -519,7 +519,7 @@ function registeredMcpTool(servers, definition, name2) {
     const prefix = \`mcp__\${server}__\`;
     if (!name2.startsWith(prefix) || !handle.registers(definition)) continue;
     const tool = name2.slice(prefix.length);
-    if (tool !== "load_tools" && /^[A-Za-z0-9_-]+$/u.test(tool)) return { server, tool };
+    if (/^[A-Za-z0-9_-]+$/u.test(tool)) return { server, tool };
   }
   return void 0;
 }
@@ -1363,14 +1363,11 @@ var BridgeService = class {
         const permissionPreset = params.permissionPreset === void 0 ? void 0 : nonempty(params.permissionPreset, "permissionPreset");
         if (preset)
           entry.preset = await this.ctx.get("agentPresets").select(agent, preset);
-        if (model) {
-          agent.model.select(model);
-          entry.model = model;
-        }
+        if (model) agent.model.select(model);
         if (permissionPreset)
           await this.setPermissionPreset(agent, permissionPreset);
         result = {
-          model: entry.model,
+          model: agent.model.current(),
           preset: entry.preset,
           permissionPreset: this.ctx.get("permissionPresets")?.current(agent.session)
         };
@@ -1472,7 +1469,7 @@ var BridgeService = class {
   /** Store images and files as durable DSH attachments, in prompt order. */
   async admitContent(agent, parts) {
     if (parts.some((part) => part.type === "image")) {
-      const model = this.owned.get(String(agent.id))?.model;
+      const model = agent.model.current();
       const info = model ? await this.ctx.get("llm").resolveModelInfo?.(model.provider, model.model) : void 0;
       if (info?.inputModalities && !info.inputModalities.includes("image"))
         throw new Error(\`Model "\${model.model}" does not support image input\`);
@@ -1692,7 +1689,6 @@ var BridgeService = class {
         await this.setPermissionPreset(handle.agent, params.permissionPreset);
       this.owned.set(id, {
         handle,
-        model,
         preset: preset.id,
         steerCorrelations: /* @__PURE__ */ new Map()
       });
@@ -1704,7 +1700,7 @@ var BridgeService = class {
       return {
         sessionId: id,
         cwd: handle.agent.session.header.cwd ?? params.cwd,
-        model,
+        model: handle.agent.model.current() ?? model,
         preset: preset.id,
         permissionPreset: this.ctx.get("permissionPresets")?.current(handle.agent.session),
         ...usage ? { usage } : {},
@@ -2114,7 +2110,8 @@ async function apply(ctx, config = {}) {
       const host = new client.McpClientHost(ctx.isolate("mcpClientHost"));
       const handles = /* @__PURE__ */ new Map();
       await Promise.all(config.mcpServers.map(async (server) => {
-        const instance = host.mount(host.validate(server, ["paseo", "mcpServers", server.serverName]));
+        const validated = host.validate({ ...server, toolLoading: "eager" }, ["paseo", "mcpServers", server.serverName]);
+        const instance = host.mount(validated);
         handles.set(server.serverName, await instance.ready);
       }));
       mcpServers = handles;

@@ -108,7 +108,9 @@ export async function apply(
       const host = new client.McpClientHost(ctx.isolate("mcpClientHost"));
       const handles = new Map<string, { registers(definition: object): boolean }>();
       await Promise.all(config.mcpServers.map(async (server) => {
-        const instance = host.mount(host.validate(server, ["paseo", "mcpServers", server.serverName]));
+        // Eager mode registers remote tools directly, including any tool named load_tools.
+        const validated = host.validate({ ...server, toolLoading: "eager" }, ["paseo", "mcpServers", server.serverName]);
+        const instance = host.mount(validated);
         handles.set(server.serverName, await instance.ready);
       }));
       mcpServers = handles;

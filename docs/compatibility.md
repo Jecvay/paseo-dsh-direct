@@ -14,7 +14,7 @@ Linux Daemon 已验证 dsh `0.3.0-rc.1` 搭配 Paseo `0.16.0` 和 `0.21.2`。用
 
 ## 宿主契约
 
-清单声明 `requirements.paseo: ">=0.16.0"`，开发 SDK 为 `@getpaseo/plugin@0.21.2`。后台任务通过订阅推送。日志面板在 0.16–0.18 使用 Explorer，在 0.19 使用并排布局，0.20 起直接传入任务 ID。回合与会话指标取决于宿主是否协商 `session.metrics`。详见[客户端架构](client-architecture.md)。
+清单声明 `requirements.paseo: ">=0.16.0"`，开发 SDK 为 `@getpaseo/plugin@0.21.2`。后台任务通过订阅推送。日志面板在 0.16–0.18 使用 Explorer，在 0.19 使用并排布局，0.20 起直接传入任务 ID。回合完成时会附上可用的回合指标。宿主协商 `session.metrics` 后，插件还会发送会话累计指标。详见[客户端架构](client-architecture.md)。
 
 ## DSH 契约
 
