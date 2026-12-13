@@ -147,12 +147,10 @@ export function createBridgePatch(options: {
       : []),
     {
       insert: [
-        ...(options.mcpServers ?? []).map((server) => ({
-          id: `paseo-mcp-${server.serverName}`,
-          name: "@deepseek-ai/dsh-mcp-client",
-          config: server,
-        })),
-        { id: "paseo-dsh-bridge", name: options.bridgePath, config: { profile: options.profile } },
+        { id: "paseo-dsh-bridge", name: options.bridgePath, config: {
+          profile: options.profile,
+          ...(options.mcpServers?.length ? { mcpServers: options.mcpServers } : {}),
+        } },
       ],
     },
   ];

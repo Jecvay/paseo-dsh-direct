@@ -169,7 +169,7 @@ try {
   assert(isNonEmptyTrimmedString(manifest.name), 'manifest.name must be a non-empty trimmed string')
   assert(isNonEmptyTrimmedString(manifest.description), 'manifest.description must be a non-empty trimmed string')
   assert(manifest.description === installedPackage.description, 'manifest.description and package.json description must stay in sync')
-  assert(manifest.requirements?.paseo === '>=0.11.0', 'the Paseo requirement changed; raising it needs evidence of real incompatibility')
+  assert(manifest.requirements?.paseo === '>=0.16.0', 'the manifest must require Paseo 0.16.0 or later for job subscriptions')
   assert(isPackageAssetPath(manifest.icon), 'the manifest icon must be a relative package asset path')
   assert(/\.png$/i.test(manifest.icon), 'the manifest icon must be a PNG path')
   const iconPath = join(installed, manifest.icon)

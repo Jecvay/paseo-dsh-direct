@@ -671,6 +671,30 @@ describe("dsh provider", () => {
     await connection.close();
   });
 
+  it("clears stopped usage before publishing session and completed turn metrics", async () => {
+    const bridge = new FakeBridge();
+    const { connection, events } = await openSession(bridge, SESSION_METRICS_CAPABILITIES);
+    const sessionId = "native-new";
+    bridge.notify("session.event", {
+      sessionId, event: { type: "turn/start", seq: 0, time: 1000, data: { turn: 1 } }, images: [],
+    });
+    bridge.notify("session.usage", { sessionId, usage: { inputTokens: 150, outputTokens: 10, contextWindowUsedTokens: 300 } });
+    bridge.notify("session.usage", { sessionId, usage: { replacePrevious: true, outputTokens: 20, inputTokens: 200 } });
+    bridge.notify("session.usage", { sessionId, usage: { replacePrevious: true } });
+    bridge.notify("session.event", {
+      sessionId, event: { type: "turn/end", seq: 1, time: 1001, data: { turn: 1, reason: { kind: "completed" } } }, images: [],
+    });
+    await tick();
+    const readings = events.flatMap(event => event.type === "session.usage" ? [event.usage] : []);
+    assert.deepEqual(readings.slice(-2), [{ inputTokens: 200, outputTokens: 20 }, {}]);
+    const turn = events.findLast(event => event.type === "session.turn" && event.state === "completed");
+    assert.equal(turn?.type, "session.turn");
+    assert.ok(!turn.metrics?.some(metric => metric.label === "Tokens" || metric.label === "Cache"));
+    const metrics = events.findLast(event => event.type === "session.metrics");
+    assert.deepEqual(metrics?.type === "session.metrics" && metrics.metrics, [{ label: "Turns", value: "1" }]);
+    await connection.close();
+  });
+
   it("reports session metrics after ready when usage changes", async () => {
     const bridge = new FakeBridge();
     const { connection, events } = await openSession(bridge, SESSION_METRICS_CAPABILITIES);
@@ -1353,6 +1377,66 @@ describe("dsh provider", () => {
     await connection.close();
   });
 
+  it("attributes MCP tool calls and approvals only to unambiguous session servers", async () => {
+    const bridge = new FakeBridge();
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({ versions: [1], capabilities: ["permission", "permission.tool_policy"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      const server = { type: "stdio" as const, command: "mcp" };
+      await connection.send({
+        type: "session.open", sessionId: "paseo-1", requestId: "open",
+        config: {
+          cwd: "/repo", env: {}, settings: {}, persist: true,
+          mcpServers: { docs: server, files: server, docs__private: server },
+          toolPolicy: { preapproved: [{ kind: "mcp", server: "docs__private", tool: "read" }] },
+        },
+        history: "skip",
+      });
+      await tick();
+      assert.deepEqual((bridge.calls.find((call) => call.method === "session.open")?.params as
+        BridgeMethods["session.open"]["params"]).preapprovedTools, [{ server: "docs__private", tool: "read" }]);
+      const tools = [
+        ["mcp__docs__read", { server: "docs", tool: "read" }],
+        ["mcp__files__read", { server: "files", tool: "read" }],
+        ["read", undefined],
+        ["mcp__unknown__read", undefined],
+        ["mcp__docs__private__read", { server: "docs__private", tool: "read" }],
+        ["mcp__docs__some_tool_0123456789ab", undefined],
+        ["mcp__docs__load_tools", undefined],
+      ] as const;
+      for (const [name, expected] of tools) {
+        bridge.notify("session.event", {
+          sessionId: "native-new", images: [],
+          event: { type: "assistant/message", seq: 1, time: 1, data: {
+            content: [{ type: "tool-call", id: name, name, arguments: {} }],
+          } },
+        });
+        const initial = events.at(-1);
+        assert.ok(initial?.type === "timeline.item" && initial.item.type === "tool_call");
+        assert.equal(initial.item.mcp, undefined, "the assistant message alone cannot establish MCP identity");
+        if (expected) bridge.notify("session.mcp_tool", {
+          sessionId: "native-new", callId: name, name, mcp: expected,
+        });
+        bridge.notify("interaction.request", {
+          sessionId: "native-new", kind: "approval", requestId: name, toolName: name,
+          ...(expected ? { mcp: expected } : {}),
+        });
+        const call = events.findLast((event) =>
+          event.type === "timeline.item" && event.item.type === "tool_call" && event.item.name === name);
+        const approval = events.find((event) => event.type === "session.permission" && event.request.name === name);
+        assert.ok(call?.type === "timeline.item" && call.item.type === "tool_call");
+        assert.ok(approval?.type === "session.permission");
+        for (const item of [call.item, approval.request]) {
+          assert.deepEqual("mcp" in item ? item.mcp : undefined, expected, name);
+        }
+      }
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("passes Paseo launch environment and permission preset to the session bridge", async () => {
     const discovery = new FakeBridge();
     const runtime = new FakeBridge();
@@ -1412,7 +1496,7 @@ describe("dsh provider", () => {
       model: { provider: "deepseek", model: "chat" },
       permissionPreset: "workspace-write",
       systemPrompt: "Follow the Paseo daemon rules.",
-      preapprovedTools: ["mcp__paseo__create_agent"],
+      preapprovedTools: [{ server: "paseo", tool: "create_agent" }],
     });
     const opened = events.find((event) => event.type === "session.opened");
     assert.equal(opened?.type === "session.opened" && "persistence" in opened, false);
@@ -2236,6 +2320,39 @@ describe("dsh provider runtime safety", () => {
 });
 
 describe("dsh provider question answers", () => {
+  for (const host of ["header-only", "question text"]) {
+    it(`keeps same-header answers distinct on a ${host} host`, async () => {
+      const bridge = new FakeBridge();
+      const { connection, events } = await openSession(bridge, ["permission"]);
+      try {
+        bridge.notify("interaction.request", {
+          sessionId: "native-new", requestId: "question-1", kind: "questions", questions: [
+            { id: "one", header: "Check", question: "Which branch?" },
+            { id: "two", header: "Check", question: "Which tag?" },
+          ],
+        });
+        const permission = events.find((event) => event.type === "session.permission");
+        const questions = permission?.request.input?.questions;
+        assert.ok(Array.isArray(questions));
+        assert.deepEqual(questions.map((q) => q && typeof q === "object" && "header" in q && q.header), ["Check (1)", "Check (2)"]);
+        await connection.send({
+          type: "session.permission", sessionId: "paseo-1", permissionId: "question-1",
+          response: { behavior: "allow", updatedInput: { answers: host === "header-only"
+            ? { "Check (1)": "main", "Check (2)": "v1" }
+            : { Check: "v1", "Which branch?": "main", "Which tag?": "v1" } } },
+        });
+        await tick();
+        assert.deepEqual(bridge.calls.find((call) => call.method === "interaction.respond")?.params, {
+          requestId: "question-1", answers: [
+            { id: "one", selected: [], custom: "main" }, { id: "two", selected: [], custom: "v1" },
+          ],
+        });
+      } finally {
+        await connection.close();
+      }
+    });
+  }
+
   const cases: Array<{ name: string; question: QuestionItem; answer: string; expected: QuestionAnswer }> = [
     {
       name: "keeps a single selected label containing a comma",

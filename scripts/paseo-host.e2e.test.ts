@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, readdir } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { createFixture, hookPlugin } from "./paseo-014-fixture.js";
+import type { AgentJobsSummariesEvent, AgentJobsRosterEvent, AgentJobOutputEvent } from "../shared/background-jobs.js";
+import { createFixture, hookPlugin, writeFixtureProfile } from "./paseo-host-fixture.js";
 
 // Opt in explicitly. Dependencies must already be installed; this test never installs packages.
-// PASEO_014_E2E=1 PASEO_014_NODE_MODULES=/absolute/node_modules npx --no-install tsx --test scripts/paseo-014.e2e.test.ts
-const enabled = process.env.PASEO_014_E2E === "1";
+// PASEO_HOST_E2E=1 PASEO_HOST_SERVER=/absolute/@getpaseo/server npx --no-install tsx --test scripts/paseo-host.e2e.test.ts
+const enabled = process.env.PASEO_HOST_E2E === "1";
 const execute = promisify(execFile);
 const HOUR = 60 * 60 * 1000;
 const repo = path.resolve(import.meta.dirname, "..");
@@ -26,23 +28,25 @@ async function eventually<T>(description: string, check: () => Promise<T> | T, t
 }
 
 // Dynamic imports keep the ordinary test suite independent of the heavyweight daemon package.
-test("Paseo 0.14 isolated DSH runtime lifecycle", { skip: !enabled ? "set PASEO_014_E2E=1 and PASEO_014_NODE_MODULES to run" : process.platform !== "linux" ? "Linux /proc process cleanup required" : false, timeout: 180_000 }, async t => {
-  const modules = process.env.PASEO_014_NODE_MODULES;
-  assert.ok(modules && path.isAbsolute(modules), "PASEO_014_NODE_MODULES must name preinstalled dependencies");
-  const load = (file: string) => import(pathToFileURL(path.join(modules, file)).href);
-  for (const name of ["server", "client", "plugin"]) {
-    const pkg = JSON.parse(await readFile(path.join(modules, `@getpaseo/${name}/package.json`), "utf8"));
-    assert.equal(pkg.version, "0.14.0", `requires @getpaseo/${name} 0.14.0`);
-  }
+test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_E2E=1 and PASEO_HOST_SERVER to run" : process.platform !== "linux" ? "Linux /proc process cleanup required" : false, timeout: 180_000 }, async t => {
+  const serverDir = process.env.PASEO_HOST_SERVER;
+  assert.ok(serverDir && path.isAbsolute(serverDir), "PASEO_HOST_SERVER must name a preinstalled @getpaseo/server package");
+  const pkg = JSON.parse(await readFile(path.join(serverDir, "package.json"), "utf8"));
+  assert.equal(pkg.name, "@getpaseo/server");
+  assert.ok(["0.16.0", "0.21.2"].includes(pkg.version), "requires Paseo 0.16.0 or 0.21.2");
+  const resolve = createRequire(path.join(serverDir, "package.json"));
+  const load = (specifier: string) => import(pathToFileURL(resolve.resolve(specifier)).href);
   const executable = process.env.PASEO_DSH_EXECUTABLE || "dsh";
   const { stdout: version } = await execute(executable, ["--version"]);
-  t.diagnostic(`DSH ${version.trim()}; preinstalled Paseo 0.14.0`);
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "paseo-014-e2e-")));
+  assert.match(version.trim(), /^0\.3\./);
+  t.diagnostic(`DSH ${version.trim()}, Paseo ${pkg.version}`);
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "paseo-host-e2e-")));
   const oldEnv = { ...process.env };
   let daemon: any;
   let client: any;
   let driver: any;
   let cleanup: any;
+  const jobSubscriptions = new AbortController();
   let fixture: Awaited<ReturnType<typeof createFixture>> | undefined;
   try {
     const home = path.join(root, "home");
@@ -53,27 +57,25 @@ test("Paseo 0.14 isolated DSH runtime lifecycle", { skip: !enabled ? "set PASEO_
     await Promise.all([home, paseoHome, cwd, profile].map(dir => mkdir(dir, { recursive: true })));
     // Remove inherited real credentials and DSH session context before starting any process.
     for (const key of Object.keys(process.env)) {
-      if (/API_KEY|TOKEN|SECRET|DSH_|PASEO_/.test(key)) delete process.env[key];
+      if (/API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|DSH_|PASEO_|^XDG_|^AWS_|^AZURE_|^GOOGLE_|^OPENAI_|^ANTHROPIC_|^DEEPSEEK_|^SSH_AUTH_SOCK$|^GPG_AGENT_INFO$|PROXY/i.test(key)) delete process.env[key];
     }
-    // Daemon skill maintenance calls os.homedir(); isolate that API without changing HOME.
+    // Keep both the Daemon and its child processes inside the temporary home.
     t.mock.method(os, "homedir", () => home);
-    Object.assign(process.env, { DSH_HOME: dshHome, PASEO_HOME: paseoHome, PASEO_DSH_EXECUTABLE: executable, DSH_PERMISSION_MODE: "danger-full-access", PASEO_014_FIXTURE_KEY: "synthetic-loopback-only" });
+    Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local/share"), XDG_CACHE_HOME: path.join(home, ".cache"), DSH_HOME: dshHome, PASEO_HOME: paseoHome, PASEO_DSH_EXECUTABLE: executable, DSH_PERMISSION_MODE: "danger-full-access", PASEO_HOST_FIXTURE_KEY: "synthetic-loopback-only" });
+    if (path.isAbsolute(executable)) process.env.PATH = [path.dirname(executable), process.env.PATH].join(path.delimiter);
     fixture = await createFixture();
-    await writeFile(path.join(profile, "package.json"), JSON.stringify({ private: true, dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } } }));
-    await writeFile(path.join(profile, "cordis.yml"), "[]\n");
-    await writeFile(path.join(profile, "cordis.patch.yml"), `- id: llm-pi-ai\n  config:\n    providers:\n      fixture:\n        api: openai-completions\n        apiKeyEnv: PASEO_014_FIXTURE_KEY\n        baseURL: ${fixture.url}/v1\n        models:\n          - id: fixture\n            name: Fixture\n            contextWindow: 131072\n            maxTokens: 4096\n            input: [text]\n            reasoningEfforts: false\n- id: agent-default-model\n  config: { provider: fixture, model: fixture }\n- id: session-title-llm\n  disabled: true\n- id: llm-deepseek\n  disabled: true\n- id: llm-deepseek-account\n  disabled: true\n`);
+    await writeFixtureProfile(profile, fixture.url);
     const hookDir = path.join(root, "hook");
     const auditFile = path.join(root, "hooks.jsonl");
     await mkdir(hookDir);
-    await writeFile(path.join(hookDir, "paseo-plugin.json"), JSON.stringify({ id: "fixture-hooks", requirements: { paseo: ">=0.14.0" } }));
+    await writeFile(path.join(hookDir, "paseo-plugin.json"), JSON.stringify({ id: "fixture-hooks", requirements: { paseo: ">=0.16.0" } }));
     await writeFile(path.join(hookDir, "index.server.ts"), hookPlugin(fixture.url, auditFile));
-    await execute(process.execPath, ["scripts/build.mjs"], { cwd: repo });
     const [{ createPaseoDaemon }, { createPaseoClient }, { DaemonClient }, { default: pino }, { createIdleRuntimeCleanup }] = await Promise.all([
-      load("@getpaseo/server/dist/server/server/exports.js"), load("@getpaseo/client/dist/index.js"), load("@getpaseo/client/dist/daemon-client.js"), load("pino/pino.js"), load("@getpaseo/server/dist/server/server/agent/idle-runtime-cleanup/index.js"),
+      load("@getpaseo/server"), load("@getpaseo/client"), load("@getpaseo/client/internal/daemon-client"), load("pino"), load(path.join(serverDir, "dist/server/server/agent/idle-runtime-cleanup/index.js")),
     ]);
     const logger = pino({ level: "silent" });
     daemon = await createPaseoDaemon({
-      listen: "127.0.0.1:0", paseoHome, daemonVersion: "0.14.0", corsAllowedOrigins: [], staticDir: root,
+      listen: "127.0.0.1:0", paseoHome, daemonVersion: pkg.version, corsAllowedOrigins: [], staticDir: root,
       agentStoragePath: path.join(paseoHome, "agents"), agentClients: {}, relayEnabled: false,
       browserToolsEnabled: false, mcpEnabled: true, mcpInjectIntoAgents: true, mcpDebug: false,
       idleRuntimeCleanup: false, pluginsEnabled: true,
@@ -85,7 +87,7 @@ test("Paseo 0.14 isolated DSH runtime lifecycle", { skip: !enabled ? "set PASEO_
     assert.equal(listen?.type, "tcp");
     const url = `ws://127.0.0.1:${listen.port}/ws`;
     client = createPaseoClient({ url, reconnect: { enabled: false }, logger });
-    driver = new DaemonClient({ url, clientId: "paseo-014-test-driver", reconnect: { enabled: false }, logger });
+    driver = new DaemonClient({ url, clientId: "paseo-host-test-driver", reconnect: { enabled: false }, logger });
     await Promise.all([client.connect(), driver.connect()]);
     const plugins = await driver.listPlugins();
     assert.equal(plugins.find((p: any) => p.id === "paseo-dsh-direct")?.status, "running", JSON.stringify(plugins));
@@ -108,18 +110,32 @@ test("Paseo 0.14 isolated DSH runtime lifecycle", { skip: !enabled ? "set PASEO_
     const nativeId = candidate().sessionId;
     assert.ok(nativeId);
     const tools = fixture.requests.at(-1).tools.map((tool: any) => tool.function.name);
-    // Paseo 0.14 agent.session_open hook MCP servers and per-agent tools reach
+    // The agent.session_open hook MCP servers and per-agent tools reach
     // the Direct provider through the existing session.open config path.
     assert.ok(tools.includes("mcp__fixture_external__echo"), `session_open MCP missing: ${tools.join(", ")}`);
     assert.ok(tools.includes("mcp__paseo__fixture_agent_echo"), `per-agent tool missing: ${tools.join(", ")}`);
-    t.diagnostic(`model-visible tools: ${tools.join(", ")}`);
+    t.diagnostic("hook-injected MCP server and per-agent tool reached the model");
     t.diagnostic(`idle safety probe passed; native session identity captured`);
     let now = Date.now();
     cleanup = createIdleRuntimeCleanup({ enabled: true, runtimes: () => daemon.agentManager.getRuntimeCleanupCandidates(), logger, now: () => now, schedule: () => () => {} });
+    async function observeJobs<T>(method: string, input: object) {
+      const subscription = driver.observePluginRpc("paseo-dsh-direct", method, input, { signal: jobSubscriptions.signal });
+      let latest: T | undefined;
+      subscription.subscribe({
+        snapshot() {},
+        update(message: { type: string; payload: { event: T } }) {
+          if (message.type === "plugin.rpc.event") latest = message.payload.event;
+        },
+      });
+      await subscription.ready;
+      return () => latest;
+    }
+    const summaries = await observeJobs<AgentJobsSummariesEvent>("dsh.jobs.summaries", {});
+    const roster = await observeJobs<AgentJobsRosterEvent>("dsh.jobs.agent", { agentId: agent.id });
     // A real DSH background bash job remains active after the main turn returns idle.
     let launchJob = true;
     fixture.script(() => launchJob
-      ? (launchJob = false, { tool: tools.find((name: string) => /(?:^|__)bash$/.test(name)), args: { description: "Wait for isolated fixture release marker", command: "while [ ! -f job-release ]; do sleep 0.1; done; echo background-finished", run_in_background: true } })
+      ? (launchJob = false, { tool: tools.find((name: string) => /(?:^|__)bash$/.test(name)), args: { description: "Print once and wait for cancellation", command: "echo background-started; sleep 90", run_in_background: true } })
       : { text: "background-started" });
     await run("fixture-background-job");
     assert.equal(await candidate().canStopRuntime(), false, "idle main agent with a running DSH job cannot stop");
@@ -128,7 +144,20 @@ test("Paseo 0.14 isolated DSH runtime lifecycle", { skip: !enabled ? "set PASEO_
     assert.deepEqual(vetoed.failures, []);
     assert.deepEqual(vetoed.collected, []);
     assert.equal(candidate().sessionId, nativeId);
-    await writeFile(path.join(cwd, "job-release"), "release\n");
+    const summary = await eventually("live Jobs summary", () => summaries()?.summaries.find(item => item.agentId === agent.id && item.activeCount === 1));
+    const liveJob = await eventually("running shell job", () => {
+      const state = roster();
+      return state?.state === "ready" ? state.jobs.find(job => job.status === "running") : undefined;
+    });
+    const target = { agentId: agent.id, runtimeId: summary.runtimeId, jobId: liveJob.id };
+    const output = await observeJobs<AgentJobOutputEvent>("dsh.jobs.output", target);
+    await eventually("live shell output", () => output()?.text.includes("background-started"));
+    assert.deepEqual(await driver.invokePluginRpc("paseo-dsh-direct", "dsh.jobs.stop", target), { outcome: "requested" });
+    await eventually("stopped job reaches terminal state", () => {
+      const state = roster();
+      return state?.state === "ready" && state.jobs.some(job => job.id === liveJob.id && job.status === "killed");
+    });
+    t.diagnostic("Jobs subscriptions delivered the count, running job, live output and killed state");
     // Collect the actual DSH job output through its model-visible tool.
     let collectJob = true;
     fixture.script(body => {
@@ -160,6 +189,7 @@ test("Paseo 0.14 isolated DSH runtime lifecycle", { skip: !enabled ? "set PASEO_
     t.diagnostic("one-hour sweep collected runtime; prompt and reload retained native session identity");
     assert.ok(fixture.requests.length >= 3);
   } finally {
+    jobSubscriptions.abort();
     const closes = await Promise.allSettled([
       Promise.resolve().then(() => cleanup?.close()),
       Promise.resolve().then(() => client?.close()),
@@ -182,7 +212,7 @@ test("Paseo 0.14 isolated DSH runtime lifecycle", { skip: !enabled ? "set PASEO_
     Object.assign(process.env, oldEnv);
     assert.equal(await realpath(root), root);
     assert.equal(path.dirname(root), await realpath(tmpdir()));
-    assert.ok(path.basename(root).startsWith("paseo-014-e2e-"));
+    assert.ok(path.basename(root).startsWith("paseo-host-e2e-"));
     await rm(root, { recursive: true, force: true });
     const failures = closes.filter(result => result.status === "rejected");
     assert.equal(failures.length, 0, "isolated resources must close successfully");

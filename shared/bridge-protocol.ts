@@ -65,6 +65,7 @@ export interface SessionSummary {
   cwd?: string;
   title?: string;
   parentSession?: string;
+  origin?: string;
   agentPreset?: string;
 }
 export interface SessionSnapshot {
@@ -118,8 +119,8 @@ export interface SessionOpenParams {
   permissionPreset?: string;
   /** Appended to the DSH system prompt for this agent only. */
   systemPrompt?: string;
-  /** Tool names approved without asking, e.g. `mcp__paseo__create_agent`. */
-  preapprovedTools?: string[];
+  /** Exact grants to compare with the originating MCP registration at execution time. */
+  preapprovedTools?: McpToolIdentity[];
 }
 export interface SubagentSessionSnapshot {
   sessionId: string;
@@ -159,12 +160,14 @@ export interface QuestionAnswer {
   selected: string[];
   custom?: string;
 }
+export interface McpToolIdentity { server: string; tool: string }
 export interface InteractionRequest {
   sessionId: string;
   requestId: string;
   kind: "approval" | "questions";
   callId?: string;
   toolName?: string;
+  mcp?: McpToolIdentity;
   reason?: string;
   questions?: QuestionItem[];
 }
@@ -306,6 +309,8 @@ export interface BridgeMethods {
  * cache-hit metric, and is stripped by the provider's Paseo-facing mapping.
  */
 export interface BridgeUsage {
+  /** A DSH projection stopped. Replace cached readings with the still-healthy units. */
+  replacePrevious?: true;
   /** Uncached prompt tokens reported by the provider. */
   inputTokens?: number;
   /** Prompt tokens served from the provider's cache. */
@@ -341,6 +346,7 @@ export interface BridgeNotifications {
      */
     clientMessageId?: string;
   };
+  "session.mcp_tool": { sessionId: string; callId: string; name: string; mcp: McpToolIdentity };
   "session.stream": { sessionId: string; frame: DshStreamFrame };
   "session.status": { sessionId: string; status: "idle" | "running" };
   "session.usage": { sessionId: string; usage: BridgeUsage };

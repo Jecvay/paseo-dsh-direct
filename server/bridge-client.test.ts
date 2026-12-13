@@ -60,8 +60,9 @@ describe("createBridgePatch", () => {
       id: "session-persistence-jsonl",
       config: { root: "/tmp/s" },
     });
-    const insert = (patch.at(-1) as { insert: Array<{ id: string }> }).insert;
-    assert.deepEqual(insert.map((row) => row.id), ["paseo-mcp-x", "paseo-dsh-bridge"]);
+    assert.deepEqual(patch.at(-1), { insert: [{ id: "paseo-dsh-bridge", name: "/b.mjs", config: {
+      profile: "paseo", mcpServers: [{ serverName: "x", transport: "streamable-http", url: "http://127.0.0.1:1/mcp" }],
+    } }] });
   });
 });
 

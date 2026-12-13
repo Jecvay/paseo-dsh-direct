@@ -423,7 +423,7 @@ test("provider forwards PASEO_AGENT_ID, session.jobs updates, eviction paths, an
   let createdCount = 0;
   const provider = createDshProvider({
     jobsObserver: hub,
-    detectDshVersion: async () => "0.2.2-rc.5",
+    detectDshVersion: async () => "0.3.0-rc.1",
     createBridge: async () => {
       createdCount += 1;
       if (createdCount === 1) return discovery.bridge;

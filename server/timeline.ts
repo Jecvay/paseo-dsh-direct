@@ -3,7 +3,7 @@ import type {
   ProviderTimelineItem,
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
-import type { DshSessionEvent, DshStreamFrame, JsonObject } from "../shared/bridge-protocol.js";
+import type { DshSessionEvent, DshStreamFrame, JsonObject, McpToolIdentity } from "../shared/bridge-protocol.js";
 import {
   CARD_KINDS,
   CARD_VERSION,
@@ -206,6 +206,15 @@ export class TimelineProjector {
     return existing ? timeline(this.paseoSessionId, existing, timestamp) : undefined;
   }
 
+  /** Only live DSH executions can attest the definition that backed this call. */
+  confirmMcpTool(callId: string, name: string, mcp: McpToolIdentity): SessionEvent | undefined {
+    const existing = this.tools.get(callId);
+    if (!existing || existing.name !== name || existing.status !== "running") return undefined;
+    const item = { ...existing, mcp };
+    this.tools.set(callId, item);
+    return timeline(this.paseoSessionId, item);
+  }
+
   failRunningTools(message: string): SessionEvent[] {
     return this.settleRunningTools(message);
   }
@@ -317,7 +326,9 @@ export class TimelineProjector {
     const detail = defer
       ? (existing?.detail ?? ({ type: "unknown", input: {}, output: {} } as const))
       : this.buildToolDetail(callId, name, parseArguments(rawArgs));
+    const mcp = existing?.name === name ? existing.mcp : undefined;
     const item: ToolCallItem = {
+      ...(mcp ? { mcp } : {}),
       type: "tool_call",
       id: `tool:${callId}`,
       callId,

@@ -11,7 +11,8 @@ import type {
 /** Structural boundary owned by the installed Harness, never a second DSH runtime. */
 export interface HostContext {
   get<K extends keyof HostServices>(name: K): HostServices[K];
-  on<K extends keyof HostEvents>(event: K, listener: HostEvents[K]): () => void;
+  on<K extends keyof HostEvents>(event: K, listener: HostEvents[K], options?: { prepend: boolean }): () => void;
+  isolate?(service: string): HostContext;
   effect(callback: () => () => void | Promise<void>, label?: string): unknown;
 }
 export interface HostSession {
@@ -36,6 +37,7 @@ export interface HostAgent {
     readonly nextStep: readonly unknown[];
   };
   options: ModelSelection;
+  model: { select(selection: ModelSelection): void };
   status: "idle" | "running";
   followup(message: unknown): void;
   steer(message: unknown): void;
@@ -167,7 +169,7 @@ export interface HostServices {
       id: string,
       options: { projectionMode: "all" },
     ): Promise<{
-      projections?: { values?: { agentPreset?: string | null } };
+      projections?: { values?: { agentPreset?: string | null; modelSelection?: { next?: ModelSelection | null } } };
       [Symbol.dispose](): void;
     }>;
   };
@@ -230,7 +232,7 @@ export interface HostServices {
     snapshot(
       session: HostSession,
       keys?: readonly string[],
-    ): { values: Partial<Record<string, unknown>> };
+    ): { values: Partial<Record<string, unknown>>; meta?: Partial<Record<string, { error: boolean }>> };
     /** Change feed: fires once per client-visible unit whose raw view changed. */
     onChanged(
       listener: (
@@ -302,30 +304,23 @@ export interface HostServices {
   };
   schedule?: {
     catalog?(): Promise<readonly unknown[]>;
-    list?(request: {
-      sessionId?: string;
-      active?: boolean;
-      limit?: number;
-      offset?: number;
-    }): Promise<unknown>;
   };
   userQuestions: object | undefined;
   appReady: { onReady(listener: () => void): () => void } | undefined;
   appExit: ((code: number) => void) | undefined;
 }
-export interface ModelSelectionRef {
-  current: ModelSelection | undefined;
-  assembled: ModelSelection | undefined;
-}
 export interface HostHelpers {
-  installModelSelection(
-    ctx: HostContext,
-    selection: ModelSelectionRef,
-  ): () => void;
+  installModelSelection(ctx: HostContext): () => void;
 }
 export type ApprovalOutcome =
   "allowed-once" | "rejected" | "cancelled" | "unavailable";
+export type McpServerHandles = ReadonlyMap<string, { registers(definition: object): boolean }>;
+
 export interface HostEvents {
+  "tools/pre-execute": (
+    exec: { agent?: HostAgent; callId: string; name: string; definition?: object; signal: AbortSignal },
+    next: () => Promise<{ kind: string }>,
+  ) => Promise<{ kind: string }>;
   "schedule/changed": () => void;
   "session/created": (session: HostSession) => void;
   "session/event": (session: HostSession, event: DshSessionEvent) => void;

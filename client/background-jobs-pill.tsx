@@ -1,8 +1,4 @@
-import type {
-  PluginAgentPanelContribution,
-  PluginClientContext,
-  PluginText,
-} from "@getpaseo/plugin/client";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { z } from "zod";
 import {
   JOBS_PILL_ICON,
@@ -20,34 +16,6 @@ import {
   type OpenJobPanelTarget,
 } from "./background-jobs-popover.js";
 
-/**
- * Structural subset of Paseo 0.19+'s `workspaceLayout(workspaceId)` handle so
- * the plugin stays pinned to `@getpaseo/plugin@0.17.3` dev types while using
- * `beside` split placement at runtime when supported.
- */
-interface WorkspaceLayoutHandle {
-  open(
-    target: {
-      panelId: string;
-      params?: Readonly<Record<string, string | number>>;
-    },
-    options?: {
-      placement?: { type: "beside" };
-    },
-  ): unknown;
-}
-
-type JobPanelContributionWithParams = PluginAgentPanelContribution<PluginText> & {
-  params?: z.ZodType;
-};
-
-type AgentPanelCleanup = ReturnType<PluginClientContext["addAgentPanel"]>;
-
-type ExtendedPluginClientContext = Omit<PluginClientContext, "addAgentPanel"> & {
-  addAgentPanel?: (contribution: JobPanelContributionWithParams) => AgentPanelCleanup;
-  workspaceLayout?: (workspaceId: string) => WorkspaceLayoutHandle;
-};
-
 const JOB_PANEL_PARAMS_SCHEMA = z.object({
   jobId: z.string().optional(),
 });
@@ -62,19 +30,10 @@ const JOB_PANEL_PARAMS_SCHEMA = z.object({
  *   through `SelectedJobStore`.
  * - Paseo 0.16–0.18 (or if `workspaceLayout.open` fails): falls back to
  *   `client.openPanel("dsh-job", { workspaceId, agentId, location: "explorer" })`.
- * - Paseo 0.11–0.15 (where `client.subscribe` is absent): returns a no-op cleanup.
  */
 export function registerBackgroundJobsPills(
   client: PluginClientContext,
 ): () => void | Promise<void> {
-  if (
-    typeof client.subscribe !== "function" ||
-    typeof client.addComposerPill !== "function"
-  ) {
-    return () => undefined;
-  }
-
-  const extClient = client as ExtendedPluginClientContext;
   const openPanel =
     typeof client.openPanel === "function" ? client.openPanel.bind(client) : undefined;
   const selectedJobs = createSelectedJobStore();
@@ -83,10 +42,10 @@ export function registerBackgroundJobsPills(
 
   const getWorkspaceLayoutOpen = (
     workspaceId: string,
-  ): WorkspaceLayoutHandle["open"] | undefined => {
-    if (typeof extClient.workspaceLayout !== "function") return undefined;
+  ): ReturnType<PluginClientContext["workspaceLayout"]>["open"] | undefined => {
+    if (typeof client.workspaceLayout !== "function") return undefined;
     try {
-      const layout = extClient.workspaceLayout(workspaceId);
+      const layout = client.workspaceLayout(workspaceId);
       return typeof layout?.open === "function" ? layout.open.bind(layout) : undefined;
     } catch {
       return undefined;
@@ -109,15 +68,15 @@ export function registerBackgroundJobsPills(
   };
 
   const hasPanelOpenApi =
-    typeof extClient.workspaceLayout === "function" || openPanel !== undefined;
+    typeof client.workspaceLayout === "function" || openPanel !== undefined;
 
-  let removePanel: AgentPanelCleanup | undefined;
+  let removePanel: ReturnType<PluginClientContext["addAgentPanel"]> | undefined;
   let canOpenJobPanel: ((workspaceId: string) => boolean) | undefined;
   let onOpenJobPanel: ((target: OpenJobPanelTarget) => Promise<boolean>) | undefined;
 
-  if (typeof extClient.addAgentPanel === "function" && hasPanelOpenApi) {
+  if (typeof client.addAgentPanel === "function" && hasPanelOpenApi) {
     const PanelComponent = createBackgroundJobPanel(selectedJobs);
-    removePanel = extClient.addAgentPanel({
+    removePanel = client.addAgentPanel({
       id: JOBS_PANEL_ID,
       title: "Jobs",
       icon: JOBS_PILL_ICON,
@@ -285,17 +244,13 @@ export function registerBackgroundJobsPills(
     void teardown.catch(() => undefined);
     throw error;
   }
-  void subscription.ready?.catch(() => undefined);
+  void subscription.ready.catch(() => undefined);
 
   return () =>
     (teardown ??= (async () => {
       await release();
       try {
-        if (typeof subscription.release === "function") {
-          await subscription.release();
-        } else {
-          subscription();
-        }
+        await subscription.release();
       } catch {
         // Ignore host teardown errors on dispose.
       }

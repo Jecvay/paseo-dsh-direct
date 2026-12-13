@@ -2,7 +2,7 @@
 export type VersionLineMatch = "match" | "mismatch" | "unknown";
 
 /**
- * The major.minor line a version string belongs to (e.g. "0.1"), ignoring
+ * The major.minor line a version string belongs to (e.g. "0.3"), ignoring
  * patch and any prerelease suffix (`-rc.N`, `-alpha.N`). Returns undefined
  * when no leading `major.minor` can be read from the string.
  */
@@ -13,7 +13,7 @@ export function versionLine(version: string): string | undefined {
 
 /**
  * Whether `pluginVersion` and `dshVersion` belong to the same major.minor
- * line: the plugin's `0.1.x` line tracks dsh `0.1.*`. A dsh prerelease
+ * line: the plugin's `0.3.x` line tracks dsh `0.3.*`. A dsh prerelease
  * suffix does not affect its line. Either string failing to parse a
  * `major.minor` (blank, garbled output) yields "unknown", not "mismatch" —
  * this plugin only warns, it never blocks on an unconfirmed version.

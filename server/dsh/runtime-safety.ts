@@ -1,4 +1,4 @@
-import type { HostAgent, HostContext, HostServices } from "./host.js";
+import type { HostAgent, HostContext } from "./host.js";
 
 /**
  * Tracks published subagent runs between `subagent/start` and `subagent/end`.
@@ -138,10 +138,7 @@ export async function canStopSessionRuntime(
       typeof agents.list !== "function" ||
       !jobs ||
       typeof jobs.list !== "function" ||
-      (goals && typeof goals.get !== "function") ||
-      (schedule &&
-        typeof schedule.catalog !== "function" &&
-        typeof schedule.list !== "function")
+      (goals && typeof goals.get !== "function")
     ) {
       return false;
     }
@@ -161,8 +158,9 @@ export async function canStopSessionRuntime(
     };
     const liveAgents = readAgents();
     if (liveAgents.length === 0 || !(await areAgentsQuiescent(liveAgents))) return false;
-    if (schedule && (await hasActiveSchedules(schedule, liveAgents))) {
-      return false;
+    if (schedule) {
+      const entries = await schedule.catalog?.();
+      if (!Array.isArray(entries) || !entries.every(isInactiveScheduleEntry)) return false;
     }
 
     // Schedule reads yield to arbitrary runtime work. Probe maintenance again,
@@ -225,30 +223,7 @@ function isInactiveScheduleEntry(entry: unknown): boolean {
   if (entry.executionActive !== undefined && entry.executionActive !== false) {
     return false;
   }
-  return (
-    entry.status === "paused" ||
-    entry.status === "ended" ||
-    entry.status === "inactive"
-  );
-}
-
-async function hasActiveSchedules(
-  schedule: NonNullable<HostServices["schedule"]>,
-  liveAgents: readonly HostAgent[],
-): Promise<boolean> {
-  if (typeof schedule.catalog === "function") {
-    const entries = await schedule.catalog();
-    if (!Array.isArray(entries)) return true;
-    return entries.some((entry) => !isInactiveScheduleEntry(entry));
-  }
-  if (typeof schedule.list !== "function") return true;
-  // Legacy session-scoped list returns arrays. Any other shape, including the
-  // page object added in DSH 0.2.2 (which also ships catalog()), is unverifiable.
-  for (const agent of liveAgents) {
-    const active = await schedule.list({ sessionId: String(agent.id) });
-    if (!Array.isArray(active) || active.length > 0) return true;
-  }
-  return false;
+  return entry.status === "paused" || entry.status === "ended";
 }
 
 function isAgentSynchronouslyIdle(agent: HostAgent): boolean {

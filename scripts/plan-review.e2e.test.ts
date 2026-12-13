@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { createFixture } from "./paseo-014-fixture.js";
+import { createFixture, writeFixtureProfile } from "./paseo-host-fixture.js";
 
 // Run `npm run build` separately before opting in. No installation or build runs here.
 // PASEO_PLAN_REVIEW_E2E=1 PASEO_PLAN_REVIEW_SERVER=/absolute/@getpaseo/server \
@@ -40,7 +40,7 @@ function assertReview(request: any, plan: string) {
   ]);
 }
 
-test("real Paseo 0.15.4 and DSH plan review: approve, revise, interrupt, replay", {
+test("real Paseo and DSH 0.3 plan review: approve, revise, interrupt, replay", {
   skip: !enabled ? "set PASEO_PLAN_REVIEW_E2E=1 and PASEO_PLAN_REVIEW_SERVER to run"
     : process.platform !== "linux" ? "Linux /proc cleanup required" : false,
   timeout: 180_000,
@@ -49,7 +49,7 @@ test("real Paseo 0.15.4 and DSH plan review: approve, revise, interrupt, replay"
   assert.ok(serverDir && path.isAbsolute(serverDir), "PASEO_PLAN_REVIEW_SERVER must name a preinstalled @getpaseo/server package directory");
   const pkg = JSON.parse(await readFile(path.join(serverDir, "package.json"), "utf8"));
   assert.equal(pkg.name, "@getpaseo/server");
-  assert.equal(pkg.version, "0.15.4");
+  assert.ok(["0.16.0", "0.21.2"].includes(pkg.version), "requires Paseo 0.16.0 or 0.21.2");
   const resolve = createRequire(path.join(serverDir, "package.json"));
   const load = (specifier: string) => import(pathToFileURL(resolve.resolve(specifier)).href);
   const executable = process.env.PASEO_DSH_EXECUTABLE || "dsh";
@@ -76,37 +76,13 @@ test("real Paseo 0.15.4 and DSH plan review: approve, revise, interrupt, replay"
       HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), XDG_CACHE_HOME: path.join(home, ".cache"),
       XDG_DATA_HOME: path.join(home, ".local/share"), DSH_HOME: dshHome, PASEO_HOME: paseoHome,
       PASEO_DSH_EXECUTABLE: executable, DSH_PERMISSION_MODE: "danger-full-access",
-      PASEO_014_FIXTURE_KEY: "synthetic-loopback-only",
+      PASEO_HOST_FIXTURE_KEY: "synthetic-loopback-only",
     });
     const { stdout: version } = await execute(executable, ["--version"], { cwd });
-    assert.ok(["0.2.2-rc.1", "0.2.2-rc.3"].includes(version.trim()), "requires DSH 0.2.2-rc.1 or 0.2.2-rc.3");
+    assert.match(version.trim(), /^0\.3\./, "requires DSH 0.3.x");
     t.diagnostic(`DSH ${version.trim()}; Paseo ${pkg.version}; isolated HOME and loopback model`);
     fixture = await createFixture();
-    await writeFile(path.join(profile, "package.json"), JSON.stringify({ private: true, dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } } }));
-    await writeFile(path.join(profile, "cordis.yml"), "[]\n");
-    await writeFile(path.join(profile, "cordis.patch.yml"), `- id: llm-pi-ai
-  config:
-    providers:
-      fixture:
-        api: openai-completions
-        apiKeyEnv: PASEO_014_FIXTURE_KEY
-        baseURL: ${fixture.url}/v1
-        models:
-          - id: fixture
-            name: Fixture
-            contextWindow: 131072
-            maxTokens: 4096
-            input: [text]
-            reasoningEfforts: false
-- id: agent-default-model
-  config: { provider: fixture, model: fixture }
-- id: session-title-llm
-  disabled: true
-- id: llm-deepseek
-  disabled: true
-- id: llm-deepseek-account
-  disabled: true
-`);
+    await writeFixtureProfile(profile, fixture.url);
     // Resolve public package exports from this installation, including its actual client dependency.
     const [{ createPaseoDaemon }, { createPaseoClient }, { DaemonClient }, { default: pino }] = await Promise.all([
       load("@getpaseo/server"), load("@getpaseo/client"), load("@getpaseo/client/internal/daemon-client"), load("pino"),
