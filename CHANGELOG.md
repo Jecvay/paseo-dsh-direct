@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- Plugin settings and the subagent model editor now follow your Paseo language. Supported languages include Arabic, Brazilian Portuguese, English, French, Japanese, Korean, Russian, Simplified Chinese and Spanish.
+- Settings are grouped into Display, Connection and Subagents. The executable path has its own full-width field, and shorter hints make the page easier to scan on narrow screens.
+- Update from Settings → Plugins. Your saved settings carry over. Paseo may show the plugin description in English for direct installs.
+
 ## 0.3.1
 
 - To distinguish this provider in the provider list and conversation switch prompt, enable **在 Provider 名称中显示插件作者** in plugin settings. The default name is `DeepSeek Harness`. Enabling the switch shows `DeepSeek Harness (Jecvay)` on this host.
