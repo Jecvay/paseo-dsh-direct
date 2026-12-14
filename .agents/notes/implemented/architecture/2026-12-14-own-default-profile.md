@@ -18,7 +18,7 @@ DSH 没有 profile 注册表、锁或重命名命令；`--from-default-profile` 
 - 否则，早先版本创建的 `paseo` 有 manifest、bundle 含 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`，且不含 `dsh-paseo-bridge` / `@deepseek-ai/dsh-paseo` → 继续用 `paseo`。升级用户的模型路由、默认模型、权限预设和子代理选模因此原样保留。
 - 其余情况 → 用 `paseo-dsh-direct`；旧 `paseo` 存在但不被接管时向 stderr 说明一次。
 
-`PASEO_DSH_PROFILE` 与设置页的 `Profile` 仍然优先；显式指定缺失的 profile 只报错，不自动创建。默认值查找使用 Paseo 解析出的 provider 环境；会话的 `config.env` 不能改 `DSH_HOME`、`PASEO_DSH_EXECUTABLE` 或 `PASEO_DSH_PROFILE`，所以目录发现与会话桥使用同一个 home 和 profile。目录缓存键包含生效的 profile 和 `$DSH_HOME`。桥内部的 profile fallback 也用 `shared/profile.ts` 的同一个常量。
+显式 profile 覆盖改用插件专属的 `PASEO_DSH_DIRECT_PROFILE`，设置页的 `Profile` 仍然优先于默认值；早先文档里的 `PASEO_DSH_PROFILE` 继续读取，两者同时设置时新名优先。这样同一个 Daemon 里另一个 Paseo→DSH 适配器即使也用 `PASEO_DSH_*` 命名，也不会被这个变量选中 profile。显式指定缺失的 profile 只报错，不自动创建。默认值查找使用 Paseo 解析出的 provider 环境；会话的 `config.env` 不能改 `DSH_HOME`、`PASEO_DSH_EXECUTABLE` 或两个 profile 变量，所以目录发现与会话桥使用同一个 home 和 profile。目录缓存键包含生效的 profile 和 `$DSH_HOME`。桥内部的 profile fallback 也用 `shared/profile.ts` 的同一个常量。环境变量名集中在 `server/plugin-env.ts`。
 
 只有 `paseo-dsh-direct` 在目标目录缺失或为空时才会自动创建；沿用的 `paseo` 不会被重建，非空但没有 `package.json` 的目录也不会被 `--from-default-profile` 清空。
 
@@ -38,7 +38,8 @@ DSH 没有 profile 注册表、锁或重命名命令；`--from-default-profile` 
 - 老用户默认行为不变，不需要迁移；代价是默认名在磁盘上可能仍是 `paseo`，设置页与文档必须解释“新默认名 + 旧 profile 沿用”两条规则。
 - 只能识别已知的两个外来 bridge bundle。另一个只用 web 模板、不改 bundle 的适配器仍无法区分；这是剩余风险，不新增破坏。
 - `manifest` 不可读的旧 `paseo` 不会被接管；用户会收到一行 stderr 提示，需要按文档手工迁移。
-- 回退到 0.3.0 时旧版本不认识新默认名，会新建空的 `paseo`；要继续用新 profile，回退时显式设置 `PASEO_DSH_PROFILE=paseo-dsh-direct` 或设置页 `Profile`。
+- 回退到 0.3.0 时旧版本不认识新默认名，会新建空的 `paseo`，也不读 `PASEO_DSH_DIRECT_PROFILE`；要继续用新 profile，回退时显式设置 `PASEO_DSH_PROFILE=paseo-dsh-direct` 或设置页 `Profile`。
+- `PASEO_DSH_PROFILE` 进入兼容读取而不是删除：删掉会让已有 Daemon 环境在升级后悄悄换 profile，代价大于保留一个旧名字。
 - 升级迁移的手工步骤写在 [运行配置](../../../../docs/plugin-guide.md#运行配置) 与 [安装说明](../../../../docs/en/installation.md#start-a-conversation)：先建新 profile，再复制用户层 `cordis.patch.yml`，最后在新 profile 里重装旧 profile 装的额外插件。
 
 ## 怎么验证的

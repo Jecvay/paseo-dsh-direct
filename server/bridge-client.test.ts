@@ -30,7 +30,13 @@ describe("bridgeEnv", () => {
     assert.deepEqual(
       bridgeEnv({
         providerLaunch: { command: "dsh", args: [], env: { DSH_HOME: "/daemon", FOO: "a" } },
-        env: { DSH_HOME: "/session", PASEO_DSH_PROFILE: "other", PASEO_DSH_EXECUTABLE: "/session/dsh", BAR: "b" },
+        env: {
+          DSH_HOME: "/session",
+          PASEO_DSH_DIRECT_PROFILE: "direct",
+          PASEO_DSH_PROFILE: "other",
+          PASEO_DSH_EXECUTABLE: "/session/dsh",
+          BAR: "b",
+        },
       }),
       { DSH_HOME: "/daemon", FOO: "a", BAR: "b" },
     );

@@ -19,7 +19,7 @@ async function run(withPrompt: boolean): Promise<void> {
   const bridge = await launchDshBridge({
     bridgeSource: DSH_BRIDGE_SOURCE,
     executable: process.env.PASEO_DSH_EXECUTABLE,
-    profile: process.env.PASEO_DSH_PROFILE,
+    profile: process.env.PASEO_DSH_DIRECT_PROFILE ?? process.env.PASEO_DSH_PROFILE,
   })
   try {
     const initialized = bridge.initialized

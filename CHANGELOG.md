@@ -5,7 +5,8 @@
 - The default DSH profile for new installs is now `paseo-dsh-direct` instead of the generic `paseo`, so a fresh install no longer shares a profile with other Paseo-to-DSH adapters. It is created under the DSH home (`~/.dsh` by default) from DSH's `web` template.
 - An existing installation keeps using its earlier `paseo` profile while that profile still has the web template's bundles and neither of the bridge bundles this plugin recognizes in other adapters (`dsh-paseo-bridge`, `@deepseek-ai/dsh-paseo`). Model routes, the default model, permission presets and subagent model choices stay in place; nothing is moved or copied.
 - A `paseo` profile that fails those checks is left untouched: the plugin uses or creates `paseo-dsh-direct` and writes one explanatory line to the daemon's stderr. Copy the old profile's `cordis.patch.yml` into the new profile to keep its model routes, and reinstall any DSH plugins added to the old profile; the upgrade steps are in the installation guide.
-- `PASEO_DSH_PROFILE` and the `Profile` setting still win. Update the plugin to 0.3.1 and reload it; an installation whose `paseo` profile is eligible needs no configuration change.
+- The profile override now has a plugin-owned name, `PASEO_DSH_DIRECT_PROFILE`, so another Paseo-to-DSH adapter in the same daemon cannot select this plugin's profile through the same variable. The earlier `PASEO_DSH_PROFILE` is still read, and the new name wins when both are set; existing daemon environments need no change.
+- `PASEO_DSH_DIRECT_PROFILE` and the `Profile` setting still win. Update the plugin to 0.3.1 and reload it; an installation whose `paseo` profile is eligible needs no configuration change.
 
 ## 0.3.0
 

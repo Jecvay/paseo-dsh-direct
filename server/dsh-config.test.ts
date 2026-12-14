@@ -56,9 +56,17 @@ describe("dsh executable precedence", () => {
 });
 
 describe("dsh profile precedence", () => {
-  it("prefers PASEO_DSH_PROFILE, then the setting, then unset (the default profile)", () => {
-    assert.equal(mergeDshConfigured({ PASEO_DSH_PROFILE: "env" }, { profile: "set" }).profile, "env");
-    assert.equal(mergeDshConfigured({ PASEO_DSH_PROFILE: " " }, { profile: " set " }).profile, "set");
+  it("prefers the plugin-owned variable, then the earlier generic name, then the setting", () => {
+    assert.equal(
+      mergeDshConfigured({ PASEO_DSH_DIRECT_PROFILE: "env", PASEO_DSH_PROFILE: "legacy" }, { profile: "set" }).profile,
+      "env",
+    );
+    assert.equal(
+      mergeDshConfigured({ PASEO_DSH_DIRECT_PROFILE: " ", PASEO_DSH_PROFILE: " legacy " }, { profile: "set" }).profile,
+      "legacy",
+    );
+    assert.equal(mergeDshConfigured({ PASEO_DSH_PROFILE: "legacy" }, undefined).profile, "legacy");
+    assert.equal(mergeDshConfigured({ PASEO_DSH_DIRECT_PROFILE: " " }, { profile: " set " }).profile, "set");
     assert.equal(mergeDshConfigured({}, { profile: "" }).profile, undefined);
     assert.equal(mergeDshConfigured({}, undefined).profile, undefined);
   });

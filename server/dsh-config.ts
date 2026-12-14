@@ -1,6 +1,7 @@
 import type { DshSettingsValues } from "../shared/settings.js";
 import { MAX_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
 import { resolveDefaultProfile } from "./default-profile.js";
+import { EXECUTABLE_ENV, profileFromEnv } from "./plugin-env.js";
 import { warnToStderr } from "./warnings.js";
 
 /** The dsh launch choices that outrank Paseo's own `launch` and the built-in defaults. */
@@ -44,8 +45,9 @@ export function parseStartupTimeoutSeconds(value: string | undefined): StartupTi
 
 /**
  * Merges the environment and the settings screen: a non-blank
- * `PASEO_DSH_EXECUTABLE` / `PASEO_DSH_PROFILE` wins over the setting of the
- * same name. `currentDshConfigured` then fills in the effective default profile.
+ * `PASEO_DSH_EXECUTABLE`, or a profile named by `PASEO_DSH_DIRECT_PROFILE`
+ * (else the earlier `PASEO_DSH_PROFILE`), wins over the setting of the same
+ * name. `currentDshConfigured` then fills in the effective default profile.
  * The result is resolved against Paseo's `launch` by `resolveDshLaunch` and
  * `launchDshBridge`. The startup timeout has no environment variable; it is a
  * bridge-running detail, not an installation identity.
@@ -54,8 +56,8 @@ export function mergeDshConfigured(
   env: Readonly<Record<string, string | undefined>>,
   settings: DshSettingsValues | undefined,
 ): DshConfigured {
-  const executable = nonBlank(env.PASEO_DSH_EXECUTABLE) ?? nonBlank(settings?.executable);
-  const profile = nonBlank(env.PASEO_DSH_PROFILE) ?? nonBlank(settings?.profile);
+  const executable = nonBlank(env[EXECUTABLE_ENV]) ?? nonBlank(settings?.executable);
+  const profile = profileFromEnv(env) ?? nonBlank(settings?.profile);
   const startupTimeout = parseStartupTimeoutSeconds(settings?.startupTimeoutSeconds);
   return {
     ...(executable ? { executable } : {}),

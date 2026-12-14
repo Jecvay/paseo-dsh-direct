@@ -32,6 +32,8 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/119
 
 三路的分歧在“老用户怎么办”：官方与项目证据都指出不能静默搬迁或清空用户数据；社区证据说明可以用 profile 组成判断它是不是本插件在用的 web 模板 profile。采取的办法是：新默认名只用于“新建”，已存在的 web 模板 `paseo` 继续沿用，不做任何文件移动或复制。
 
+2026-12-14 报告者追加：`PASEO_DSH_PROFILE` 也是通用前缀，多个 Paseo→DSH 适配器共用同一个 Daemon 环境时无法只给本插件指定 profile；希望改用插件专属的环境变量名。已核实的同类插件 `liuxing7954/paseo-dsh` 与 `renat3u/dsh-paseo` 目前分别读 `DSH_PASEO_PROFILE` / `DSH_PASEO_DSH`，没有直接撞名，但 `PASEO_DSH_*` 仍是“Paseo 到 DSH”这一整类插件的公共命名空间。处理方式：新增 `PASEO_DSH_DIRECT_PROFILE`，继续读取旧名以保证已有环境不变，两者同时设置时新名优先。
+
 ## 提案
 
 ### 改什么，数据如何流动
@@ -46,21 +48,23 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/119
 4. `server/bridge-client.ts`：`launchDshBridge` 只在没有显式 profile 时解析默认值，并用实际启动环境；`ensureDshProfile` 增加 `create` 参数，只有默认 profile 缺失时才从 `web` 模板创建，显式指定的 profile 仍按文档报错。`resolveDshHome` 移到 `server/dsh-home.ts`，bridge-client 继续 re-export，避免模块环。
 5. `server/dsh/service.ts` 与重新生成的 `server/generated-bridge.ts`：桥内部 fallback 从字面量 `"paseo"` 改为共享常量。
 6. `client/settings-screen.tsx`：Profile 输入框 placeholder 与新默认名一致，hint 说明老 `paseo` 会继续沿用。
-7. 文档与 CHANGELOG：当前事实改为 `paseo-dsh-direct` 默认 + 老 `paseo` 沿用规则；给出手工迁移方法（新建新 profile、复制用户层 `cordis.patch.yml`、重装 profile 内额外插件，旧目录保留回滚）。CHANGELOG 0.3.1 说明升级不需要改配置，已有 `paseo` 的用户行为不变。
+7. `server/plugin-env.ts`（新）：`PROFILE_ENV = "PASEO_DSH_DIRECT_PROFILE"`、`LEGACY_PROFILE_ENV = "PASEO_DSH_PROFILE"`，以及 `PLUGIN_OWNED_ENV` 与会话环境的过滤名单。`server/dsh-config.ts` 按“新名 → 旧名 → 设置页 → 默认 profile”的顺序合并；旧名保留，已有 Daemon 环境无需修改。`scripts/smoke-bridge.ts` 与 e2e helper 同样优先读新名。
+8. 文档与 CHANGELOG：当前事实改为 `paseo-dsh-direct` 默认 + 老 `paseo` 沿用规则；环境变量表同时列出新名与旧名。给出手工迁移方法（新建新 profile、复制用户层 `cordis.patch.yml`、重装 profile 内额外插件，旧目录保留回滚）。CHANGELOG 0.3.1 说明升级不需要改配置，已有 `paseo` 的用户行为不变。
 
 ### 施工顺序
 
 1. 共享常量与 `resolveDefaultProfile`，补单元测试：新目录优先、web 模板 `paseo` 沿用、外来 bundle 不沿用、manifest 损坏不沿用、只有 `paseo-dsh-direct` 的干净 home 创建新 profile。
 2. 接入 `currentDshConfigured`、`launchDshBridge`、`subagentSettingsTargetKey` 调用链；更新 `settings-wiring`、`dsh-config`、`bridge-client` 测试，确认缓存键与子代理设置 token 使用同一生效 profile。
 3. 更新桥内 fallback、客户端设置页、全部现行文档与 CHANGELOG；升 0.3.1 并重新生成 `server/generated-bridge.ts`、`server/generated-version.ts`。
-4. 跑 `npm run build`、`typecheck`、`test`、`verify:generated`、`verify:notes`、`verify:docs`；新 home 下做一次真实启动验收（不调用模型），确认创建的是 `paseo-dsh-direct`；在本机已有 `paseo` 的 home 下确认沿用且模型目录不变。
+4. 补环境变量优先级测试：新名覆盖旧名、旧名仍然生效、空白值按未设置处理、会话环境不能覆盖两个名字；真实 dsh smoke 用新名选择一个已有 profile。
+5. 跑 `npm run build`、`typecheck`、`test`、`verify:generated`、`verify:notes`、`verify:docs`；新 home 下做一次真实启动验收（不调用模型），确认创建的是 `paseo-dsh-direct`；在本机已有 `paseo` 的 home 下确认沿用且模型目录不变。
 
 ### 兼容与回退
 
-- 已显式设置 `PASEO_DSH_PROFILE` 或设置页 Profile 的用户完全不受影响；显式指定缺失仍报错，不自动创建。
+- 已显式设置 `PASEO_DSH_DIRECT_PROFILE`、旧名 `PASEO_DSH_PROFILE` 或设置页 Profile 的用户完全不受影响；新名优先于旧名，旧名继续可用；显式指定缺失仍报错，不自动创建。
 - 老用户只要 `paseo` 仍是 web 模板组成，默认继续使用它，不丢模型路由、默认模型、权限预设和子代理选模；新装用户得到 `paseo-dsh-direct`。外来组成或 manifest 损坏的 `paseo` 不会被接管，插件会说明并改用新默认名。
 - 只有 `paseo-dsh-direct` 在目录缺失或为空时才会自动创建；沿用的 `paseo` 不会被重建，非空但没有 `package.json` 的目录不会被 `--from-default-profile` 替换。
-- 不提高最低 Paseo / dsh 版本，不改协议；已创建的 `paseo-dsh-direct` 会留在磁盘，不破坏任何东西。回退到 0.3.0 时旧版本不认识新默认名，会新建空的 `paseo`；要继续用新 profile，回退时显式设置 `PASEO_DSH_PROFILE=paseo-dsh-direct` 或设置页 Profile。
+- 不提高最低 Paseo / dsh 版本，不改协议；已创建的 `paseo-dsh-direct` 会留在磁盘，不破坏任何东西。回退到 0.3.0 时旧版本不认识新默认名，会新建空的 `paseo`，且不读 `PASEO_DSH_DIRECT_PROFILE`；要继续用新 profile，回退时显式设置 `PASEO_DSH_PROFILE=paseo-dsh-direct` 或设置页 Profile。
 - 不自动更新用户本机 CLI、daemon 或已安装插件；合并与发布需本人批准。
 
 ## 考虑过的其他做法
@@ -79,6 +83,7 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/119
 - 已有本插件 web 模板 `paseo`：默认沿用 `paseo`，不创建新目录，模型目录与子代理设置仍可读；设置页留空时也如此。
 - 已有外来 `paseo`（fixture 用 `[dsh-base, dsh-paseo-bridge]`，以及 `[dsh-base, dsh-web-app, @deepseek-ai/dsh-paseo]`）：不沿用，创建 `paseo-dsh-direct`。
 - 显式 env / 设置页指定 profile：优先，缺失时仍报错。
+- `PASEO_DSH_DIRECT_PROFILE` 选中已有 profile；旧名 `PASEO_DSH_PROFILE` 仍然生效；两者同时设置时新名优先；会话环境不能覆盖其中任何一个。
 - `npm run build`、`typecheck`、`test`、`verify:generated`、`verify:package`、`verify:notes`、`verify:docs` 通过；四路 simplify 与独立 review 完成；CI 在最终 HEAD 上通过。
 - 单元测试覆盖：新目录优先、web 模板 `paseo` 沿用、带其他 bundle 的 web 模板沿用、外来 bridge bundle 不沿用、manifest 不可读不沿用、默认目录无 manifest、非空目录或文件目标不被替换、显式 profile 不自动创建、会话环境不能改 DSH home/profile、缓存键随 profile 与 DSH home 变化。
 - 候选 PR 与图解就绪，向本人请求合并与发布批准；未获批准不合并、不发布。
@@ -93,7 +98,7 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/119
 
 ## 实现与验证结果
 
-- 候选实现：`shared/profile.ts`（默认名与旧名）、`server/default-profile.ts`（只读解析与一次性 stderr 说明）、`server/dsh-home.ts`；`index.server.ts` / `server/provider.ts` 让默认值查找跟着请求的 launch 环境；`ensureDshProfile` 用 `createIfMissing` 区分默认 profile 与显式 profile。桥内部 fallback 与客户端设置页同步更新。
-- 真实 dsh `0.3.0-rc.1` 在临时 DSH home 跑了三次 `npm run smoke:bridge`（不调用模型）：干净 home 创建 `profiles/paseo-dsh-direct` 并报告该 profile；已有 web 模板 `paseo` 时报告 `paseo` 且不创建新目录；已有 `dsh-paseo-bridge` 组成时打印未接管说明并报告 `paseo-dsh-direct`。
+- 候选实现：`shared/profile.ts`（默认名与旧名）、`server/default-profile.ts`（只读解析与一次性 stderr 说明）、`server/dsh-home.ts`、`server/plugin-env.ts`（专属 profile 变量与旧名回退）；`index.server.ts` / `server/provider.ts` 让默认值查找跟着请求的 launch 环境；`ensureDshProfile` 用 `createIfMissing` 区分默认 profile 与显式 profile。桥内部 fallback、客户端设置页、smoke 与 e2e helper 同步更新。
+- 真实 dsh `0.3.0-rc.1` 在临时 DSH home 跑了 `npm run smoke:bridge`（不调用模型）：干净 home 创建 `profiles/paseo-dsh-direct` 并报告该 profile；已有 web 模板 `paseo` 时报告 `paseo` 且不创建新目录；已有 `dsh-paseo-bridge` 组成时打印未接管说明并报告 `paseo-dsh-direct`。`PASEO_DSH_DIRECT_PROFILE` 选中已有 profile；旧名 `PASEO_DSH_PROFILE` 仍能选中同一 profile；两者同时设置时新名优先（旧名指向不存在 profile 也能启动）。`currentDshConfigured` 直接调用验证了同样的优先级与默认值。
 - `npm test`（409 项，406 通过、3 跳过）、`typecheck`、`verify:generated`、`verify:package`、`verify:notes`、`verify:docs` 通过。
 - 尚未验证：真实 Paseo 客户端上的设置页文案与升级体验，留给本人确认。

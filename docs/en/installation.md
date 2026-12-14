@@ -62,7 +62,8 @@ Configure the plugin from its page under **Settings → Plugins** in Paseo (avai
 | Variable | Effect |
 |---|---|
 | `PASEO_DSH_EXECUTABLE` | Selects the `dsh` executable; takes precedence over the settings screen and the Paseo setting below. |
-| `PASEO_DSH_PROFILE` | Selects another existing DSH profile; default: `paseo-dsh-direct` (an eligible `paseo` profile from an earlier version stays in use). Takes precedence over the settings screen. A profile named here is not created automatically. |
+| `PASEO_DSH_DIRECT_PROFILE` | Selects another existing DSH profile; default: `paseo-dsh-direct` (an eligible `paseo` profile from an earlier version stays in use). Takes precedence over the settings screen. A profile named here is not created automatically. |
+| `PASEO_DSH_PROFILE` | The earlier name for the same setting; still honored, and `PASEO_DSH_DIRECT_PROFILE` wins when both are set. |
 
 The provider registers `command: ["dsh"]`, so Paseo's own provider configuration can override the executable and its environment without an environment variable:
 

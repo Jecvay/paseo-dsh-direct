@@ -9,6 +9,7 @@ import { detectDshVersion } from "./dsh-version.js";
 import { spawnDsh } from "./dsh-spawn.js";
 import { resolveDefaultProfile } from "./default-profile.js";
 import { dshProfilePath } from "./dsh-home.js";
+import { PLUGIN_OWNED_ENV } from "./plugin-env.js";
 import { warnToStderr } from "./warnings.js";
 import { DEFAULT_PROFILE } from "../shared/profile.js";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
@@ -117,9 +118,6 @@ interface PendingRequest {
 
 const MAX_STDERR = 16_384;
 
-/** Variables the plugin resolves itself; a session's `config.env` must not move the profile or DSH home. */
-const PLUGIN_OWNED_ENV = new Set(["DSH_HOME", "PASEO_DSH_EXECUTABLE", "PASEO_DSH_PROFILE"]);
-
 /** The environment a bridge launches with: Paseo's provider launch, then this session's own values. */
 export function bridgeEnv(options: SessionLaunch): Readonly<Record<string, string | undefined>> {
   const session = Object.entries(options.env ?? {}).filter(([key]) => !PLUGIN_OWNED_ENV.has(key));
@@ -164,8 +162,9 @@ export function createBridgePatch(options: {
  * Make sure the profile exists before DSH is started with it. A profile counts
  * as existing only when its directory holds a manifest. The effective default
  * profile is created once from the official web template; a profile chosen
- * through `PASEO_DSH_PROFILE` or the settings screen is reported instead. A
- * non-empty directory without a manifest is reported too, never replaced.
+ * through the plugin's profile environment variable or the settings screen is
+ * reported instead. A non-empty directory without a manifest is reported too,
+ * never replaced.
  */
 export async function ensureDshProfile(options: {
   executable: string;
@@ -186,7 +185,8 @@ export async function ensureDshProfile(options: {
     throw new Error(
       `DSH profile "${options.profile}" is not usable at ${directory} (no package.json). ` +
         `Create it with \`dsh --profile ${options.profile} --from-default-profile ${DEFAULT_PROFILE_TEMPLATE} --dump-config\`, ` +
-        `or clear the profile in the DeepSeek Harness plugin settings and unset PASEO_DSH_PROFILE to let the plugin use its default profile.`,
+        `or clear the profile in the DeepSeek Harness plugin settings and unset PASEO_DSH_DIRECT_PROFILE / PASEO_DSH_PROFILE ` +
+        `to let the plugin use its default profile.`,
     );
   }
   if (!(await isMissingOrEmpty(directory))) {

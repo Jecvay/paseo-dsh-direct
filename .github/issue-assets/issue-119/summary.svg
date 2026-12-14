@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
   <title id="title">Issue 119：默认 DSH profile 改用插件自己的名字</title>
-  <desc id="desc">上半部分：三个 Paseo 到 DSH 的插件都默认写同一个 profiles/paseo 目录，先创建者决定 bundle 组成，后装插件可能装上了却不工作，或两个 bridge 挂进同一个 DSH 进程。下半部分：默认名改为 paseo-dsh-direct；已存在的 paseo 只在仍是 web 模板组成时只读沿用，其他组成不接管并新建；不移动、不复制任何目录。底部：新装不再撞名，升级保留模型路由与权限，旧目录可回滚；旧 paseo 只在仍是 web 模板组成且不含已知外来桥接组件时沿用；已用真实 dsh 验证新装、旧配置沿用与外来组成不接管三种场景，等待本人批准合并与发布。</desc>
+  <desc id="desc">上半部分：三个 Paseo 到 DSH 的插件都默认写同一个 profiles/paseo 目录，先创建者决定 bundle 组成，后装插件可能装上了却不工作，或两个 bridge 挂进同一个 DSH 进程。下半部分：默认名改为 paseo-dsh-direct；已存在的 paseo 只在仍是 web 模板组成时只读沿用，其他组成不接管并新建；不移动、不复制任何目录。显式覆盖改用插件专属的 PASEO_DSH_DIRECT_PROFILE，早先的 PASEO_DSH_PROFILE 继续可用。底部：新装不再撞名，升级保留模型路由与权限，旧目录可回滚；旧 paseo 只在仍是 web 模板组成且不含已知外来桥接组件时沿用；已用真实 dsh 验证新装、旧配置沿用与外来组成不接管三种场景，等待本人批准合并与发布。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536277"/></marker>
     <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
@@ -21,7 +21,7 @@
   </defs>
   <rect width="1600" height="1000" fill="#f6f7f9"/>
   <text class="title" x="60" y="72">Issue #119 · 默认 DSH profile 改用插件自己的名字</text>
-  <text class="sub" x="60" y="112">三个 Paseo→DSH 适配器都默认写 profiles/paseo；本次让新装不再共用，旧配置符合条件则原样保留</text>
+  <text class="sub" x="60" y="112">三个 Paseo→DSH 适配器都默认写 profiles/paseo；本次让新装不再共用，旧配置符合条件则原样保留，覆盖变量改用插件专属名</text>
 
   <rect x="50" y="140" width="1500" height="320" rx="24" fill="#fff" stroke="#dce1e8" stroke-width="2"/>
   <text class="section" x="80" y="188">问题路径</text>

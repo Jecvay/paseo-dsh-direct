@@ -13,8 +13,9 @@ const WEB_TEMPLATE_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app
 const FOREIGN_BRIDGE_BUNDLES = ["dsh-paseo-bridge", "@deepseek-ai/dsh-paseo"] as const;
 
 /**
- * The profile a bridge uses when neither `PASEO_DSH_PROFILE` nor the settings
- * screen names one.
+ * The profile a bridge uses when neither the plugin's profile environment
+ * variable (`PASEO_DSH_DIRECT_PROFILE`, or the earlier `PASEO_DSH_PROFILE`)
+ * nor the settings screen names one.
  *
  * The plugin's own name wins as soon as that profile exists. Earlier releases
  * created `paseo`; that name stays in use only while the profile carries the

@@ -94,7 +94,8 @@ git ls-remote --tags origin refs/tags/vX.Y.Z
 | 环境变量 | 用途 |
 |---|---|
 | `PASEO_DSH_EXECUTABLE` | DSH 可执行文件路径；设置后优先于设置页和下面的 Paseo 配置 |
-| `PASEO_DSH_PROFILE` | 改用另一个已存在的 profile，默认 `paseo-dsh-direct`（早先的 `paseo` 存在时沿用）；优先于设置页；指定的 profile 缺失时直接报错，不自动创建 |
+| `PASEO_DSH_DIRECT_PROFILE` | 改用另一个已存在的 profile，默认 `paseo-dsh-direct`（早先的 `paseo` 存在时沿用）；优先于设置页；指定的 profile 缺失时直接报错，不自动创建 |
+| `PASEO_DSH_PROFILE` | 早先版本的 profile 变量名，仍然生效；与 `PASEO_DSH_DIRECT_PROFILE` 同时设置时以后者为准 |
 
 早先版本把 profile 建在 `$DSH_HOME/profiles/paseo`（默认 `~/.dsh`）。若该目录仍是 web 模板组成、且没有装 `dsh-paseo-bridge` 或 `@deepseek-ai/dsh-paseo` 这两个已知的其他 Paseo-to-DSH 适配器 bridge bundle，升级后插件继续使用它，不需要迁移；manifest 读不出或组成属于已知其他适配器时插件改用新默认名，并向 stderr 说明。要让本插件改用独立名字：
 
