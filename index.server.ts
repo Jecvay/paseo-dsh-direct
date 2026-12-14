@@ -6,8 +6,9 @@ import {
   watchAgentJobsSummaries,
 } from "./shared/background-jobs.js";
 import { DSH_SETTINGS } from "./shared/settings.js";
+import { DEFAULT_PROFILE } from "./shared/profile.js";
 import { createBackgroundJobsHub } from "./server/background-jobs.js";
-import { launchDshBridge, type LaunchBridgeOptions } from "./server/bridge-client.js";
+import { bridgeEnv, launchDshBridge, type LaunchBridgeOptions, type SessionLaunch } from "./server/bridge-client.js";
 import { currentDshConfigured } from "./server/dsh-config.js";
 import { defaultDshCommand } from "./server/dsh-spawn.js";
 import { DSH_BRIDGE_SOURCE } from "./server/generated-bridge.js";
@@ -31,8 +32,10 @@ type ProviderDiscoveryApi = {
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(DSH_SETTINGS);
+  let providerLaunch: ProviderLaunch | undefined;
   // Read per call, not once: a changed setting applies to new sessions and new catalog discovery.
-  const configured = () => currentDshConfigured(process.env, settings);
+  // The default profile lookup follows the environment the bridge actually launches with.
+  const configured = (launch?: SessionLaunch) => currentDshConfigured(bridgeEnv(launch ?? {}), settings);
   const startup = new AbortController();
   const inFlight = new Set<Promise<unknown>>();
   const track = <T>(task: Promise<T>): Promise<T> => {
@@ -43,11 +46,14 @@ export default function contribute(server: PluginServerContext) {
   const openBridge = (options: LaunchBridgeOptions) =>
     track(launchDshBridge({ ...options, signal: startup.signal }));
   const connections = new Set<ProviderConnection>();
-  let providerLaunch: ProviderLaunch | undefined;
   const subagents = createSubagentSettingsAccess({
-    target: async () => ({ configured: await configured(), launch: providerLaunch }),
-    open: ({ configured: { executable, profile, startupTimeoutMs }, launch }) => openBridge({
-      bridgeSource: DSH_BRIDGE_SOURCE, executable, profile, startupTimeoutMs, providerLaunch: launch,
+    target: async () => {
+      const launch = providerLaunch;
+      return { configured: await configured({ providerLaunch: launch }), launch };
+    },
+    open: ({ configured: { executable, profile, profileIsDefault, startupTimeoutMs }, launch }) => openBridge({
+      bridgeSource: DSH_BRIDGE_SOURCE, executable, profile,
+      createIfMissing: profileIsDefault && profile === DEFAULT_PROFILE, startupTimeoutMs, providerLaunch: launch,
     }),
   });
   // Provider discovery supplies the same resolved command and environment used for sessions.
@@ -82,8 +88,11 @@ export default function contribute(server: PluginServerContext) {
     jobsObserver: backgroundJobs,
     createBridge: async (launch) => {
       startup.signal.throwIfAborted();
-      const { executable, profile, startupTimeoutMs } = await configured();
-      return openBridge({ ...launch, bridgeSource: DSH_BRIDGE_SOURCE, executable, profile, startupTimeoutMs });
+      const { executable, profile, profileIsDefault, startupTimeoutMs } = await configured(launch);
+      return openBridge({
+        ...launch, bridgeSource: DSH_BRIDGE_SOURCE, executable, profile,
+        createIfMissing: profileIsDefault && profile === DEFAULT_PROFILE, startupTimeoutMs,
+      });
     },
   });
   server.registerProvider({

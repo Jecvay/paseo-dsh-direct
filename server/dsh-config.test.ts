@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { resolveDshLaunch } from "./bridge-client.js";
 import {
@@ -9,6 +12,7 @@ import {
   type DshSettingsSource,
 } from "./dsh-config.js";
 import type { DshSettingsValues } from "../shared/settings.js";
+import { DEFAULT_PROFILE, LEGACY_PROFILE } from "../shared/profile.js";
 
 const launch = { command: "/paseo/dsh", args: ["--flag"] };
 
@@ -57,6 +61,55 @@ describe("dsh profile precedence", () => {
     assert.equal(mergeDshConfigured({ PASEO_DSH_PROFILE: " " }, { profile: " set " }).profile, "set");
     assert.equal(mergeDshConfigured({}, { profile: "" }).profile, undefined);
     assert.equal(mergeDshConfigured({}, undefined).profile, undefined);
+  });
+
+  it("fills the effective default profile when neither source names one", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-dsh-config-"));
+    try {
+      const source: DshSettingsSource = { read: async () => ({ status: "ready", values: {} }) };
+      const configured = await currentDshConfigured({ DSH_HOME: home }, source);
+      assert.equal(configured.profile, DEFAULT_PROFILE);
+      assert.equal(configured.profileIsDefault, true);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves the default in the environment the bridge launches with", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-dsh-launch-home-"));
+    try {
+      const legacy = path.join(home, "profiles", LEGACY_PROFILE);
+      await mkdir(legacy, { recursive: true });
+      await writeFile(path.join(legacy, "package.json"), JSON.stringify({
+        dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+      }));
+      const source: DshSettingsSource = { read: async () => ({ status: "ready", values: {} }) };
+      const configured = await currentDshConfigured({ DSH_HOME: home }, source);
+      assert.equal(configured.profile, LEGACY_PROFILE);
+      assert.equal(configured.profileIsDefault, true);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves an explicit profile as the effective one without consulting the default lookup", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-dsh-explicit-"));
+    const lines: string[] = [];
+    try {
+      const legacy = path.join(home, "profiles", LEGACY_PROFILE);
+      await mkdir(legacy, { recursive: true });
+      // A foreign composition would warn if the explicit name did not skip the lookup.
+      await writeFile(path.join(legacy, "package.json"), JSON.stringify({
+        dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "dsh-paseo-bridge"] } },
+      }));
+      const source: DshSettingsSource = { read: async () => ({ status: "ready", values: { profile: "named" } }) };
+      const configured = await currentDshConfigured({ DSH_HOME: home }, source, (line) => lines.push(line));
+      assert.equal(configured.profile, "named");
+      assert.equal(configured.profileIsDefault, undefined);
+      assert.deepEqual(lines, []);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
 

@@ -89,12 +89,20 @@ git ls-remote --tags origin refs/tags/vX.Y.Z
 
 ## 运行配置
 
-默认启动 `dsh --profile paseo`（`dsh` 的选择见下），使用 Daemon 可见的 DSH home（`$DSH_HOME`，未设置时为 `~/.dsh`）与凭证。`paseo` profile 不存在时，插件先执行一次 `dsh --profile paseo --from-default-profile web --dump-config` 创建它。模型路由、默认模型和权限预设写在该 profile 的 `cordis.patch.yml`。可在 Paseo 的 Settings → Plugins 中打开该插件的设置页（`dsh executable`、`dsh profile`，留空表示不设置）或启动 Daemon 的环境中设置；同名环境变量优先于设置页。设置页的改动对新会话生效，已运行的会话保留原来的 dsh。
+默认启动 `dsh --profile paseo-dsh-direct`（`dsh` 的选择见下），使用 Daemon 可见的 DSH home（`$DSH_HOME`，未设置时为 `~/.dsh`）与凭证。默认 profile 的目录不存在或为空时，插件先执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它；目录非空但没有 `package.json` 时直接报错，不替换。早先版本创建的 `paseo` profile 仍是 web 模板组成、且没有已知其他适配器的 bridge 时继续沿用，不重建也不复制。模型路由、默认模型和权限预设写在该 profile 的 `cordis.patch.yml`。可在 Paseo 的 Settings → Plugins 中打开该插件的设置页（`dsh executable`、`dsh profile`，留空表示不设置）或启动 Daemon 的环境中设置；同名环境变量优先于设置页。设置页的改动对新会话生效，已运行的会话保留原来的 dsh。
 
 | 环境变量 | 用途 |
 |---|---|
 | `PASEO_DSH_EXECUTABLE` | DSH 可执行文件路径；设置后优先于设置页和下面的 Paseo 配置 |
-| `PASEO_DSH_PROFILE` | 改用另一个已存在的 profile，默认 `paseo`；优先于设置页；指定的 profile 缺失时直接报错，不自动创建 |
+| `PASEO_DSH_PROFILE` | 改用另一个已存在的 profile，默认 `paseo-dsh-direct`（早先的 `paseo` 存在时沿用）；优先于设置页；指定的 profile 缺失时直接报错，不自动创建 |
+
+早先版本把 profile 建在 `$DSH_HOME/profiles/paseo`（默认 `~/.dsh`）。若该目录仍是 web 模板组成、且没有装 `dsh-paseo-bridge` 或 `@deepseek-ai/dsh-paseo` 这两个已知的其他 Paseo-to-DSH 适配器 bridge bundle，升级后插件继续使用它，不需要迁移；manifest 读不出或组成属于已知其他适配器时插件改用新默认名，并向 stderr 说明。要让本插件改用独立名字：
+
+1. 在与 Daemon 相同的 `DSH_HOME` 下操作（未设置时用 `${DSH_HOME:-$HOME/.dsh}`）。若 `$DSH_HOME/profiles/paseo-dsh-direct` 不存在，运行 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它；`--from-default-profile` 会替换并清空已存在的目标 profile，不要对已有目录执行。插件已经自动创建过新 profile 时跳过这一步。
+2. 把 `$DSH_HOME/profiles/paseo/cordis.patch.yml` 复制到新 profile 的同名文件（旧 profile 没有这个文件时跳过）；模型路由、默认模型与权限预设都在这里。
+3. 旧 profile 里用 `dsh plugin --profile paseo add` 装过额外插件时，改用 `dsh plugin --profile paseo-dsh-direct add` 装进新 profile。
+
+旧目录保留可回滚；确认新 profile 正常后再自行删除。
 
 Provider 注册了 `command: ["dsh"]`，也可以在 Paseo 配置里覆盖，不必设环境变量：
 
@@ -108,7 +116,7 @@ Paseo 提供的会话环境变量传入该会话的 DSH 子进程。已有历史
 
 `DSH_SETTINGS_E2E=1 npx tsx --test server/subagent-settings.e2e.test.ts` 使用临时 DSH home 验证子代理模型设置与会话委派，不请求远端模型、不写真实 profile。测试后关闭全部桥接。
 
-`npm run smoke:bridge` 构建桥接并验证真实 profile 的目录、历史读取和关闭，不调用模型；`paseo` profile 不存在时会先创建它，未配置子代理模型时会执行首次全选初始化。`npm run smoke:bridge -- --prompt` 额外创建测试会话、调用模型并恢复历史，会产生模型用量。
+`npm run smoke:bridge` 构建桥接并验证真实 profile 的目录、历史读取和关闭，不调用模型；默认 profile 不存在时会先创建它，未配置子代理模型时会执行首次全选初始化。`npm run smoke:bridge -- --prompt` 额外创建测试会话、调用模型并恢复历史，会产生模型用量。
 
 Daemon 集成 E2E 在 Linux 上使用 Paseo 0.16.0 或 0.21.2 和真实的 dsh 0.3。`PASEO_HOST_SERVER` 指向已安装的 `@getpaseo/server` 包目录；测试不下载依赖。先执行 `npm run build`，再运行：
 

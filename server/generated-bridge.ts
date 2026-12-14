@@ -387,6 +387,9 @@ function slashLine(name2, args) {
   return args ? \`/\${name2} \${args}\` : \`/\${name2}\`;
 }
 
+// shared/profile.ts
+var DEFAULT_PROFILE = "paseo-dsh-direct";
+
 // server/dsh/tool-images.ts
 import { createHash as createHash2, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile, unlink } from "node:fs/promises";
@@ -578,7 +581,7 @@ var BRIDGE_JOB_STATUSES = /* @__PURE__ */ new Set([
   "failed"
 ]);
 var BridgeService = class {
-  constructor(ctx, notify, imagesDir, profile = "paseo", helpers, mcpServers) {
+  constructor(ctx, notify, imagesDir, profile = DEFAULT_PROFILE, helpers, mcpServers) {
     this.ctx = ctx;
     this.notify = notify;
     this.imagesDir = imagesDir;

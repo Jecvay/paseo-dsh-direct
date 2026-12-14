@@ -14,7 +14,7 @@ Paseo's Install Plugin field has no Git ref input, so pasting a Git URL there al
 
 ## Runtime boundaries
 
-The plugin reuses the user's existing DSH installation, credentials, and native session storage. It runs its own `paseo` profile, created from DSH's official `web` template, and needs no third-party DSH add-on. It does not upgrade or replace DSH, and it does not write credentials or machine-specific paths into the repository.
+The plugin reuses the user's existing DSH installation, credentials, and native session storage. Its default profile is `paseo-dsh-direct`, created from DSH's official `web` template; an eligible web-template `paseo` profile from an earlier version stays in use. It needs no third-party DSH add-on. It does not upgrade or replace DSH, and it does not write credentials or machine-specific paths into the repository.
 
 The `dsh-pi` provider is separate from any existing provider named `dsh`. Models, provider routes, and presets are queried from the active profile rather than hard-coded. DSH interface extensions, such as browser UI plugins in the profile, do not become Paseo UI components.
 

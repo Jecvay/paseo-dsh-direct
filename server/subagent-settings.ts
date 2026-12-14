@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import type { SubagentSettingsSave, SubagentSettingsView } from "../shared/subagent-settings.js";
+import { DEFAULT_PROFILE } from "../shared/profile.js";
 import type { DshConfigured } from "./dsh-config.js";
-import { DEFAULT_PROFILE, resolveDshHome, resolveDshLaunch, type DshBridge } from "./bridge-client.js";
+import { resolveDshLaunch, type DshBridge } from "./bridge-client.js";
+import { resolveDshHome } from "./dsh-home.js";
 
 interface SettingsTarget {
   configured: DshConfigured;

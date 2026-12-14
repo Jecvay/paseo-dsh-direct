@@ -1,12 +1,16 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { DEFAULT_STARTUP_TIMEOUT_SECONDS, MAX_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { createJsonlFramer } from "./jsonl-frames.js";
 import { detectDshVersion } from "./dsh-version.js";
 import { spawnDsh } from "./dsh-spawn.js";
+import { resolveDefaultProfile } from "./default-profile.js";
+import { dshProfilePath } from "./dsh-home.js";
+import { warnToStderr } from "./warnings.js";
+import { DEFAULT_PROFILE } from "../shared/profile.js";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import type {
   BridgeInitializeResult,
@@ -97,6 +101,8 @@ export interface LaunchBridgeOptions extends SessionLaunch {
   /** The configured executable (`PASEO_DSH_EXECUTABLE`, else the plugin setting); it takes precedence over `providerLaunch.command`. */
   executable?: string;
   profile?: string;
+  /** Create the profile from the web template when it is missing; only the effective default qualifies. */
+  createIfMissing?: boolean;
   bridgeSource: string;
   startupTimeoutMs?: number;
   /** Cancels startup only; a successfully initialized bridge has its own lifecycle. */
@@ -111,8 +117,15 @@ interface PendingRequest {
 
 const MAX_STDERR = 16_384;
 
-/** The profile the plugin launches unless `PASEO_DSH_PROFILE` or the plugin setting names another one. */
-export const DEFAULT_PROFILE = "paseo";
+/** Variables the plugin resolves itself; a session's `config.env` must not move the profile or DSH home. */
+const PLUGIN_OWNED_ENV = new Set(["DSH_HOME", "PASEO_DSH_EXECUTABLE", "PASEO_DSH_PROFILE"]);
+
+/** The environment a bridge launches with: Paseo's provider launch, then this session's own values. */
+export function bridgeEnv(options: SessionLaunch): Readonly<Record<string, string | undefined>> {
+  const session = Object.entries(options.env ?? {}).filter(([key]) => !PLUGIN_OWNED_ENV.has(key));
+  return { ...(options.providerLaunch?.env ?? process.env), ...Object.fromEntries(session) };
+}
+
 /** The official DSH profile template the default profile is created from. */
 export const DEFAULT_PROFILE_TEMPLATE = "web";
 /**
@@ -123,15 +136,6 @@ export const DEFAULT_PROFILE_TEMPLATE = "web";
  * would wait forever, so it is disabled with the rest.
  */
 export const DISABLED_SURFACE_ROWS = ["web-startup", "webserver", "web-runtime", "connection", "api-remotes"] as const;
-
-/** The DSH home, resolved the same way as `@deepseek-ai/dsh-home-paths`. */
-export function resolveDshHome(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  const configured = env.DSH_HOME;
-  const home = configured !== undefined && configured.trim().length > 0 ? configured : path.join(homedir(), ".dsh");
-  if (home === "~") return homedir();
-  if (home.startsWith("~/") || home.startsWith("~\\")) return path.resolve(homedir(), home.slice(2));
-  return path.resolve(home);
-}
 
 /** The bridge patch: surface rows disabled, session overrides, then the bridge itself. */
 export function createBridgePatch(options: {
@@ -157,28 +161,38 @@ export function createBridgePatch(options: {
 }
 
 /**
- * Make sure the profile directory exists before DSH is started with it. The
- * default profile is created once from the official web template; a missing
- * profile chosen through `PASEO_DSH_PROFILE` is reported instead.
+ * Make sure the profile exists before DSH is started with it. A profile counts
+ * as existing only when its directory holds a manifest. The effective default
+ * profile is created once from the official web template; a profile chosen
+ * through `PASEO_DSH_PROFILE` or the settings screen is reported instead. A
+ * non-empty directory without a manifest is reported too, never replaced.
  */
 export async function ensureDshProfile(options: {
   executable: string;
   args?: readonly string[];
   profile: string;
   env: Readonly<Record<string, string | undefined>>;
+  /** Whether a missing profile may be created. The caller sets this only for the effective default profile. */
+  createIfMissing: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<void> {
   options.signal?.throwIfAborted();
-  const directory = path.join(resolveDshHome(options.env), "profiles", options.profile);
-  const exists = await isDirectory(directory);
+  const directory = dshProfilePath(options.env, options.profile);
+  const exists = await isProfileDirectory(directory);
   options.signal?.throwIfAborted();
   if (exists) return;
-  if (options.profile !== DEFAULT_PROFILE) {
+  if (!options.createIfMissing) {
     throw new Error(
-      `DSH profile "${options.profile}" does not exist at ${directory}. ` +
+      `DSH profile "${options.profile}" is not usable at ${directory} (no package.json). ` +
         `Create it with \`dsh --profile ${options.profile} --from-default-profile ${DEFAULT_PROFILE_TEMPLATE} --dump-config\`, ` +
-        `or clear the profile in the DeepSeek Harness plugin settings and unset PASEO_DSH_PROFILE to use the "${DEFAULT_PROFILE}" profile.`,
+        `or clear the profile in the DeepSeek Harness plugin settings and unset PASEO_DSH_PROFILE to let the plugin use its default profile.`,
+    );
+  }
+  if (!(await isMissingOrEmpty(directory))) {
+    throw new Error(
+      `DSH profile "${options.profile}" is not usable at ${directory}: the target has no package.json and is not an empty directory. ` +
+        `Move it aside or create the profile there manually; the plugin will not replace a non-empty directory.`,
     );
   }
   // Share creation only within the same cancellation scope.
@@ -205,20 +219,36 @@ export async function ensureDshProfile(options: {
   }
   await creation;
   options.signal?.throwIfAborted();
-  const created = await isDirectory(directory);
+  const created = await isProfileDirectory(directory);
   options.signal?.throwIfAborted();
   if (!created) {
-    throw new Error(`DSH did not create the "${options.profile}" profile at ${directory}`);
+    throw new Error(`DSH did not create a usable "${options.profile}" profile at ${directory} (no package.json)`);
   }
 }
 
 const profileCreations = new Map<string, Map<AbortSignal | undefined, Promise<void>>>();
 
-async function isDirectory(directory: string): Promise<boolean> {
+/**
+ * DSH boots a profile only when its directory holds a manifest. Presence, not
+ * parseability: a corrupt manifest must surface DSH's own error instead of
+ * letting `--from-default-profile` replace a directory the user still owns.
+ */
+async function isProfileDirectory(directory: string): Promise<boolean> {
   try {
-    return (await stat(directory)).isDirectory();
+    return (await stat(path.join(directory, "package.json"))).isFile();
   } catch {
     return false;
+  }
+}
+
+/** A profile may be created only where nothing exists yet or the directory is empty. */
+async function isMissingOrEmpty(directory: string): Promise<boolean> {
+  try {
+    return (await readdir(directory)).length === 0;
+  } catch (error) {
+    // Only a missing path is safe to create. A file target, a permissions
+    // failure or any other error must keep the directory untouched.
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
 }
 
@@ -395,10 +425,19 @@ export function assertBridgeHandshake(initialized: BridgeInitializeResult, dshVe
 export async function launchDshBridge(options: LaunchBridgeOptions): Promise<DshBridge> {
   const { signal } = options;
   signal?.throwIfAborted();
-  const profile = options.profile?.trim() || DEFAULT_PROFILE;
   const launch = resolveDshLaunch(options.executable, options.providerLaunch);
-  const env = { ...(options.providerLaunch?.env ?? process.env), ...options.env };
-  await ensureDshProfile({ executable: launch.command, args: launch.args, profile, env, signal });
+  const env = bridgeEnv(options);
+  const explicit = options.profile?.trim();
+  const profile = explicit || await resolveDefaultProfile(env, warnToStderr);
+  signal?.throwIfAborted();
+  await ensureDshProfile({
+    executable: launch.command,
+    args: launch.args,
+    profile,
+    env,
+    createIfMissing: options.createIfMissing ?? (!explicit && profile === DEFAULT_PROFILE),
+    signal,
+  });
   signal?.throwIfAborted();
   await assertSurfaceRowsPresent({
     launch,

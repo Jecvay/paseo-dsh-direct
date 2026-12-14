@@ -53,7 +53,8 @@ test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_
     const dshHome = path.join(root, "dsh");
     const paseoHome = path.join(root, "paseo");
     const cwd = path.join(root, "workspace");
-    const profile = path.join(dshHome, "profiles/paseo");
+    // The plugin's own default profile: this scenario covers creation and use, not legacy adoption.
+    const profile = path.join(dshHome, "profiles/paseo-dsh-direct");
     await Promise.all([home, paseoHome, cwd, profile].map(dir => mkdir(dir, { recursive: true })));
     // Remove inherited real credentials and DSH session context before starting any process.
     for (const key of Object.keys(process.env)) {

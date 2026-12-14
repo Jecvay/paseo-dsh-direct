@@ -65,14 +65,14 @@ paseo plugin update paseo-dsh-direct --yes     # 安装可用的版本
 
 新建对话时选择 **DeepSeek Harness**（Provider ID 为 `dsh-pi`）。本机已有原生 DSH 会话可通过 Paseo 的 **Import session** 导入并续聊。
 
-首次启动时，插件基于 DSH 官方 `web` 模板自动创建独立的 `paseo` profile（位于 `~/.dsh/profiles/paseo`，设置了 `$DSH_HOME` 时在其下），不修改 Paseo 或 DSH 核心。模型路由、默认模型与权限预设写在对应 profile 的 `cordis.patch.yml` 中。
+默认 DSH profile 是 `paseo-dsh-direct`。全新安装会基于 DSH 官方 `web` 模板创建它（位于 `~/.dsh/profiles/paseo-dsh-direct`，设置了 `$DSH_HOME` 时在其下），不修改 Paseo 或 DSH 核心。早先版本创建的 `paseo` profile 仍是 web 模板组成、且没有已知其他适配器的 bridge 时继续沿用，升级不会搬动或复制你的配置；不符合这条规则的旧 profile 保持原样，插件改用 `paseo-dsh-direct`，并在 stderr 说明一次。模型路由、默认模型与权限预设写在生效 profile 的 `cordis.patch.yml` 中；要改用新名字的步骤见[运行配置](docs/plugin-guide.md#运行配置)。
 
 在 Paseo 的 **Settings → Plugins** 中打开插件行上的设置按钮即可调整运行配置（连接设置对新启动的桥接生效）：
 
 | 设置项 | 作用 |
 |---|---|
 | **Executable** | 指定 `dsh` 命令或绝对路径；设置 `PASEO_DSH_EXECUTABLE` 时以环境变量优先。 |
-| **Profile** | 指定使用的 DSH profile（默认 `paseo`）；设置 `PASEO_DSH_PROFILE` 时优先。显式指定的 profile 不会自动创建。 |
+| **Profile** | 指定使用的 DSH profile（默认 `paseo-dsh-direct`；早先版本创建的合格 `paseo` profile 继续沿用）；设置 `PASEO_DSH_PROFILE` 时优先。显式指定的 profile 不会自动创建。 |
 | **Startup timeout** | 启动 `dsh` 后等待桥接就绪信号的秒数（`1`–`600`，默认 `15`）。冷启动较慢时可设 `120`–`300`，但 Paseo 自身的首次连接时限仍可能先生效。等待范围与宿主时限详见[服务端架构](docs/server-architecture.md#桥接就绪等待与宿主时限)。 |
 | **Subagents** | 通过 **Edit models** 按模型名或提供方搜索并勾选子代理可用模型。profile 未显式配置子代理模型时，首次初始化默认全选，后续新增模型需手动勾选，详见[客户端架构](docs/client-architecture.md#设置页)。 |
 

@@ -65,14 +65,14 @@ Most `dsh` integrations go through ACP, a generic protocol that every agent can 
 
 Start a new conversation and pick **DeepSeek Harness** (`dsh-pi`). Existing local DSH sessions appear under **Import session** and keep their native history.
 
-On first start, the plugin creates an isolated `paseo` profile from DSH's official `web` template at `~/.dsh/profiles/paseo` (or under `$DSH_HOME` when set), without modifying Paseo or DSH core. Configure model routes, default model, and permission presets in that profile's `cordis.patch.yml`.
+The default DSH profile is `paseo-dsh-direct`. A fresh install creates it from DSH's official `web` template at `~/.dsh/profiles/paseo-dsh-direct` (or under `$DSH_HOME` when set), without modifying Paseo or DSH core. The plugin only creates the profile where its directory is missing or empty; a non-empty directory without a manifest is reported, never replaced. An installation that already has the earlier `paseo` profile keeps using it while that profile still has the `web` template's bundles and no known other adapter's bridge, so upgrading does not move or copy your settings. Configure model routes, default model, and permission presets in the active profile's `cordis.patch.yml`; to move an earlier `paseo` profile to the new name, follow the [upgrade steps](docs/en/installation.md#start-a-conversation).
 
 Adjust plugin settings in Paseo under **Settings → Plugins** (open the settings button on the plugin's row; connection settings apply to newly started bridges):
 
 | Setting | What it controls |
 |---|---|
 | **Executable** | Path or command for `dsh`. Overridden by `PASEO_DSH_EXECUTABLE`. |
-| **Profile** | DSH profile name (default: `paseo`). Overridden by `PASEO_DSH_PROFILE`. Named profiles are not auto-created. |
+| **Profile** | DSH profile name (default: `paseo-dsh-direct`; an eligible `paseo` profile from an earlier version stays in use). Overridden by `PASEO_DSH_PROFILE`. Named profiles are not auto-created. |
 | **Startup timeout** | Seconds (`1`–`600`, default `15`) to wait for the bridge ready signal after spawning `dsh`. Slow cold starts may need `120`–`300`; Paseo's own first-connection limit may still apply. See [timeout limits](docs/en/installation.md#startup-timeout). |
 | **Subagents** | Search and pick which models subagents may use via **Edit models**. A profile without subagent model settings starts with all available models selected. Models added later require opt-in. See [subagent models](docs/en/installation.md#subagent-models). |
 

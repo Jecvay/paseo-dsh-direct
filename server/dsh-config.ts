@@ -1,12 +1,16 @@
 import type { DshSettingsValues } from "../shared/settings.js";
 import { MAX_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
+import { resolveDefaultProfile } from "./default-profile.js";
+import { warnToStderr } from "./warnings.js";
 
 /** The dsh launch choices that outrank Paseo's own `launch` and the built-in defaults. */
 export interface DshConfigured {
   /** A non-blank dsh executable, or undefined when neither the environment nor the settings name one. */
   executable?: string;
-  /** A non-blank profile name, or undefined to use the default profile. */
+  /** A non-blank profile name. `currentDshConfigured` always fills it in. */
   profile?: string;
+  /** True when `profile` is the effective default rather than a name from the environment or settings. */
+  profileIsDefault?: boolean;
   /**
    * Milliseconds to wait for bridge.ready, parsed from whole seconds in the
    * settings screen. Undefined means the launcher default.
@@ -41,10 +45,10 @@ export function parseStartupTimeoutSeconds(value: string | undefined): StartupTi
 /**
  * Merges the environment and the settings screen: a non-blank
  * `PASEO_DSH_EXECUTABLE` / `PASEO_DSH_PROFILE` wins over the setting of the
- * same name. The result is then resolved against Paseo's `launch` and the
- * default profile by `resolveDshLaunch` and `launchDshBridge`. The startup
- * timeout has no environment variable; it is a bridge-running detail, not an
- * installation identity.
+ * same name. `currentDshConfigured` then fills in the effective default profile.
+ * The result is resolved against Paseo's `launch` by `resolveDshLaunch` and
+ * `launchDshBridge`. The startup timeout has no environment variable; it is a
+ * bridge-running detail, not an installation identity.
  */
 export function mergeDshConfigured(
   env: Readonly<Record<string, string | undefined>>,
@@ -76,7 +80,7 @@ export interface DshSettingsSource {
  */
 export async function readDshSettings(
   source: DshSettingsSource,
-  warn: (line: string) => void = (line) => process.stderr.write(`${line}\n`),
+  warn: (line: string) => void = warnToStderr,
 ): Promise<DshSettingsValues | undefined> {
   const state = await source.read().catch((error: unknown) => ({
     status: "error" as const,
@@ -93,11 +97,20 @@ export async function readDshSettings(
   return undefined;
 }
 
-/** The configuration the provider uses right now: environment first, then the current settings. */
+/**
+ * The configuration the provider uses right now: environment first, then the
+ * current settings. An unset profile becomes the effective default, which is
+ * the plugin's own profile or the web-template `paseo` profile an earlier
+ * release created (see `resolveDefaultProfile`). `env` is the environment the
+ * bridge launches with, so the default profile lookup follows the same DSH home.
+ */
 export async function currentDshConfigured(
   env: Readonly<Record<string, string | undefined>>,
   source: DshSettingsSource,
-  warn?: (line: string) => void,
+  warn: (line: string) => void = warnToStderr,
 ): Promise<DshConfigured> {
-  return mergeDshConfigured(env, await readDshSettings(source, warn));
+  const configured = mergeDshConfigured(env, await readDshSettings(source, warn));
+  if (configured.profile) return configured;
+  const profile = await resolveDefaultProfile(env, warn);
+  return { ...configured, profile, profileIsDefault: true };
 }

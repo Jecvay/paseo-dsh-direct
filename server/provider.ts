@@ -34,7 +34,7 @@ import { pathToFileURL } from "node:url";
 import { slashLine } from "../shared/bridge-protocol.js";
 import { DEFAULT_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
 import {
-  DEFAULT_PROFILE,
+  bridgeEnv,
   describeDshLaunch,
   LIST_SESSIONS_TIMEOUT_MS,
   resolveDshLaunch,
@@ -43,6 +43,8 @@ import {
   type DshLaunch,
   type SessionLaunch,
 } from "./bridge-client.js";
+import { DEFAULT_PROFILE } from "../shared/profile.js";
+import { resolveDshHome } from "./dsh-home.js";
 import type { SessionJobsObserver } from "./background-jobs.js";
 import type { DshConfigured } from "./dsh-config.js";
 import { detectDshVersion } from "./dsh-version.js";
@@ -89,7 +91,7 @@ interface DshProviderOptions {
    * setting applies to new sessions. The executable outranks the `launch` Paseo
    * resolves; `status()`, the catalog cache key and `createBridge` use the same values.
    */
-  configured?: () => Promise<DshConfigured> | DshConfigured;
+  configured?: (launch?: SessionLaunch) => Promise<DshConfigured> | DshConfigured;
   /** The command registered with Paseo; defaults to `dsh` (see `defaultDshCommand`). */
   command?: string;
   /** Detects the local dsh version for the startup compatibility check; defaults to spawning `<exe> --version`. */
@@ -196,15 +198,19 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
     icon: "dsh.svg",
     getCatalogCacheKey: async (request) => {
       options.observeLaunch?.(request.launch);
-      const configured = (await options.configured?.()) ?? {};
+      const configured = (await options.configured?.(request.launch ? { providerLaunch: request.launch } : undefined)) ?? {};
       const launch = describeDshLaunch(resolveDshLaunch(configured.executable, request.launch));
       const scope = request.scope === "workspace" ? request.cwd : "global";
-      return JSON.stringify(["dsh-pi", scope, launch, configured.profile ?? DEFAULT_PROFILE]);
+      const profileEnv = bridgeEnv(request.launch ? { providerLaunch: request.launch } : {});
+      // The same default profile name in two DSH homes holds different catalogs.
+      return JSON.stringify([
+        "dsh-pi", scope, launch, configured.profile ?? DEFAULT_PROFILE, resolveDshHome(profileEnv),
+      ]);
     },
     command: [options.command ?? "dsh"],
     async status(request) {
       options.observeLaunch?.(request?.launch);
-      const configured = (await options.configured?.()) ?? {};
+      const configured = (await options.configured?.(request?.launch ? { providerLaunch: request.launch } : undefined)) ?? {};
       return dshStatus(
         resolveDshLaunch(configured.executable, request?.launch),
         request?.launch?.env,
