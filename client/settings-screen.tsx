@@ -1,19 +1,17 @@
-import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { ScrollView } from "@getpaseo/plugin/client/react-native";
-import { SettingsAction, SettingsInput, SettingsRow } from "@getpaseo/plugin/client/ui";
+import { useSettings, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { Text, View } from "react-native";
+import { settingsMessages } from "./settings-messages.js";
+import { ScrollView, SettingsAction, SettingsInput, SettingsRow, TextInput } from "@getpaseo/plugin/client/ui";
 import SettingsSection from "./settings-section.js";
 import { useRef } from "react";
 import { DEFAULT_STARTUP_TIMEOUT_SECONDS, DSH_SETTINGS, MAX_STARTUP_TIMEOUT_SECONDS, type DshSettingsValues } from "../shared/settings.js";
-import { DEFAULT_PROFILE, LEGACY_PROFILE } from "../shared/profile.js";
+import { DEFAULT_PROFILE } from "../shared/profile.js";
 import SubagentSettings from "./subagent-settings.js";
 import ProviderNameSettings from "./provider-name.js";
 
-const EXECUTABLE_HINT = "DSH command or path; environment takes priority";
-const PROFILE_HINT = `Default: ${DEFAULT_PROFILE}. A ${LEGACY_PROFILE} profile from an earlier version is reused when it still has DSH's web template and no other adapter's bridge; environment takes priority`;
-const STARTUP_TIMEOUT_HINT = `Wait for the bridge ready signal after dsh starts; ${DEFAULT_STARTUP_TIMEOUT_SECONDS}s by default, up to ${MAX_STARTUP_TIMEOUT_SECONDS}s. Slow cold starts (for example Windows) may need 120-300s; Paseo may still time out the first connection`;
-
 /** Edits the dsh executable, profile and startup timeout that the server reads when it launches a bridge. */
 export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
+  const { t } = useTranslation(settingsMessages);
   const settings = useSettings(DSH_SETTINGS);
   const draftState = useRef<{ revision: string | undefined; edits: DshSettingsValues }>({
     revision: undefined,
@@ -23,8 +21,8 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
   if (settings.status === "loading") {
     return (
       <ScrollView>
-        <SettingsSection title="Connection" theme={theme}>
-          <SettingsRow label="Loading settings" />
+        <SettingsSection title={t("connection")} theme={theme}>
+          <SettingsRow label={t("loading")} />
         </SettingsSection>
       </ScrollView>
     );
@@ -32,9 +30,9 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
   if (settings.status === "error") {
     return (
       <ScrollView>
-        <SettingsSection title="Connection" theme={theme}>
-          <SettingsRow label="Settings unavailable" error={settings.error} />
-          <SettingsAction label="Load settings" actionLabel="Retry" onPress={() => void settings.reload()} />
+        <SettingsSection title={t("connection")} theme={theme}>
+          <SettingsRow label={t("unavailable")} error={settings.error} />
+          <SettingsAction label={t("load")} actionLabel={t("retry")} onPress={() => void settings.reload()} />
         </SettingsSection>
       </ScrollView>
     );
@@ -42,9 +40,9 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
   if (settings.status === "invalid") {
     return (
       <ScrollView>
-        <SettingsSection title="Connection" theme={theme}>
-          <SettingsRow label="Saved settings are invalid" error={settings.error} hint="Reset to use default settings" />
-          <SettingsAction label="Restore defaults" actionLabel="Reset" onPress={() => void settings.reset()} disabled={settings.saving} />
+        <SettingsSection title={t("connection")} theme={theme}>
+          <SettingsRow label={t("invalid")} error={settings.error} hint={t("resetHint")} />
+          <SettingsAction label={t("defaults")} actionLabel={t("reset")} onPress={() => void settings.reset()} disabled={settings.saving} />
         </SettingsSection>
       </ScrollView>
     );
@@ -69,22 +67,35 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
   return (
     <ScrollView>
       <ProviderNameSettings key={host.id} host={host} theme={theme} />
-      <SettingsSection title="Connection" theme={theme}>
-        <SettingsInput
-          key={`executable-${revision}`}
-          label="Executable"
-          hint={EXECUTABLE_HINT}
-          placeholder="dsh"
-          initialValue={values.executable ?? ""}
-          onChangeText={(text) => {
-            draft.current.executable = text;
-          }}
-          disabled={settings.saving}
-        />
+      <SettingsSection title={t("connection")} theme={theme}>
+        <View style={{ padding: 16, gap: 6 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14 }}>
+            {t("executable")}
+          </Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 }}>
+            {t("executableHint")}
+          </Text>
+          <TextInput
+            key={`executable-${revision}`}
+            accessibilityLabel={t("executable")}
+            autoCapitalize="none"
+            autoCorrect={false}
+            editable={!settings.saving}
+            defaultValue={values.executable ?? ""}
+            placeholder="dsh"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            style={{
+              marginTop: 4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8,
+              backgroundColor: theme.colors.surface2, color: theme.colors.foreground,
+              fontSize: theme.fontSize?.base ?? 14,
+            }}
+            onChangeText={(text) => { draft.current.executable = text; }}
+          />
+        </View>
         <SettingsInput
           key={`profile-${revision}`}
-          label="Profile"
-          hint={PROFILE_HINT}
+          label={t("profile")}
+          hint={t("profileHint")}
           placeholder={DEFAULT_PROFILE}
           initialValue={values.profile ?? ""}
           onChangeText={(text) => {
@@ -94,8 +105,11 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
         />
         <SettingsInput
           key={`startup-timeout-${revision}`}
-          label="Startup timeout"
-          hint={STARTUP_TIMEOUT_HINT}
+          label={t("timeout")}
+          hint={t("timeoutHint", {
+            defaultSeconds: DEFAULT_STARTUP_TIMEOUT_SECONDS,
+            maxSeconds: MAX_STARTUP_TIMEOUT_SECONDS,
+          })}
           placeholder={String(DEFAULT_STARTUP_TIMEOUT_SECONDS)}
           initialValue={values.startupTimeoutSeconds ?? ""}
           onChangeText={(text) => {
@@ -104,10 +118,10 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
           disabled={settings.saving}
         />
         <SettingsAction
-          label="Save settings"
-          hint="Applies to newly started bridges"
+          label={t("saveSettings")}
+          hint={t("saveHint")}
           error={settings.saveError}
-          actionLabel={settings.saving ? "Saving" : "Save"}
+          actionLabel={settings.saving ? t("saving") : t("save")}
           onPress={save}
           disabled={settings.saving}
         />

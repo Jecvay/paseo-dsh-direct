@@ -1,7 +1,8 @@
-import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useTranslation, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Modal, SettingsAction, SettingsInput, SettingsRow, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { modelMessages } from "./model-messages.js";
 import SettingsSection from "./settings-section.js";
 import {
   readSubagentSettings,
@@ -36,6 +37,7 @@ export default function SubagentSettings({ theme, launchRevision, launchSaving }
   launchRevision: string;
   launchSaving: boolean;
 }) {
+  const { t } = useTranslation(modelMessages);
   const readSettings = useRpc(readSubagentSettings);
   const saveSettings = useRpc(saveSubagentSettings);
   const queryClient = useQueryClient();
@@ -91,16 +93,17 @@ export default function SubagentSettings({ theme, launchRevision, launchSaving }
 
   if (!view || !selection) {
     return (
-      <SettingsSection theme={theme} title="Subagents">
+      <SettingsSection theme={theme} title={t("subagents")}>
         <SettingsRow
-          label={query.isError ? "Could not load subagent models" : "Loading subagent models"}
+          label={query.isError ? t("loadError") : t("loading")}
           error={query.isError ? errorMessage(query.error) : undefined}
         />
-        {query.isError && <SettingsAction label="Load models" actionLabel="Retry" onPress={refresh} disabled={busy} />}
+        {query.isError && <SettingsAction label={t("refreshModels")} actionLabel={t("retry")} onPress={refresh} disabled={busy} />}
       </SettingsSection>
     );
   }
 
+  const summary = t("summary", { selected: selection.allowedModels.length, available: view.models.length });
   const selectedKeys = new Set(selection.allowedModels.map(subagentRouteKey));
   const models = new Map<string, ModelRow>(view.models.map((model) => [
     subagentRouteKey(model), { ...model, available: true },
@@ -138,64 +141,62 @@ export default function SubagentSettings({ theme, launchRevision, launchSaving }
 
   // Older clients expose the same UI module without Modal; keep their inline editor.
   const hasModal = typeof Modal !== "undefined" && Modal.Content != null;
-  const feedback = (
-    <>
-      {conflict && (
-        <SettingsRow label="Settings changed elsewhere" hint="Discard your edits and reload the saved settings" />
-      )}
-      {query.isError && (
-        <SettingsRow label="Could not refresh models" error={errorMessage(query.error)} hint={dirty ? "Your edits are kept; discard and refresh to retry" : "The previous list is shown; refresh to retry"} />
-      )}
-      {launchChanged && (
-        <SettingsRow label="Connection settings changed" error="These edits belong to the previous connection. Discard and refresh before saving." />
-      )}
-      {!view.supported && (
-        <SettingsRow
-          label="Model selection unavailable"
-          hint={view.reason ?? "Choose a profile that supports model selection, then refresh."}
-        />
-      )}
-      {view.failedProviders.length > 0 && (
-        <SettingsRow
-          label="Some providers could not load models"
-          hint={`${view.failedProviders.join(", ")} · Saved choices kept; refresh to retry`}
-        />
-      )}
-      {view.supported && !view.initialized && (
-        <SettingsRow label="No saved selection" hint="Choose models and save, or check your providers if the list is empty" />
-      )}
-      {missingCount > 0 && (
-        <SettingsRow label={`${missingCount} selected ${missingCount === 1 ? "model is" : "models are"} missing from this catalog`} hint="Saved choices are kept unless you remove them" />
-      )}
-    </>
-  );
+  const feedback = [
+    conflict && (
+      <SettingsRow key="conflict" label={t("conflict")} hint={t("reloadHint")} />
+    ),
+    query.isError && (
+      <SettingsRow key="refresh" label={t("refreshError")} error={errorMessage(query.error)} hint={dirty ? t("reloadHint") : t("previous")} />
+    ),
+    launchChanged && (
+      <SettingsRow key="connection" label={t("connectionChanged")} error={t("oldConnection")} />
+    ),
+    !view.supported && (
+      <SettingsRow key="unsupported"
+        label={t("unsupported")}
+        hint={t("profileHint")}
+      />
+    ),
+    view.failedProviders.length > 0 && (
+      <SettingsRow key="providers"
+        label={t("failed")}
+        hint={`${view.failedProviders.join(", ")} · ${t("kept")}`}
+      />
+    ),
+    view.supported && !view.initialized && (
+      <SettingsRow key="selection" label={t("noSelection")} hint={t("choose")} />
+    ),
+    missingCount > 0 && (
+      <SettingsRow key="missing" label={t("missing", { total: missingCount })} hint={t("keepMissing")} />
+    ),
+  ];
   const editor = (
     <>
-      <SettingsSection theme={theme} title="Selection">
+      <SettingsSection theme={theme} title={t("selection")}>
         <SettingsRow
-          label={`${selection.allowedModels.length} selected · ${view.models.length} available · Profile: ${view.profile}`}
-          hint="Closing keeps your unsaved changes"
-          error={emptyEnabled ? "Select at least one model, or turn off Use selected models." : undefined}
+          label={`${summary} · ${t("profile", { profile: view.profile })}`}
+          hint={t("closeHint")}
+          error={emptyEnabled ? t("empty") : undefined}
         />
         {feedback}
       </SettingsSection>
-      <SettingsSection theme={theme} title="Model selection">
+      <SettingsSection theme={theme} title={t("modelSelection")}>
         <SettingsSwitch
-          label="Use selected models"
-          hint="Allow agents to choose a model when delegating"
+          label={t("useSelected")}
+          hint={t("delegate")}
           value={selection.enabled}
           onValueChange={(enabled) => edit({ ...selection, enabled })}
           disabled={busy || !view.supported}
         />
-        <SettingsInput label="Search" placeholder="Name, ID or provider" initialValue={search} onChangeText={setSearch} />
+        <SettingsInput label={t("search")} placeholder={t("searchHint")} initialValue={search} onChangeText={setSearch} />
       </SettingsSection>
       {[...groups].sort(([left], [right]) => left.localeCompare(right)).map(([provider, group]) => (
-        <SettingsSection theme={theme} key={provider} title={`${group.name} (${group.rows.filter((model) => selectedKeys.has(subagentRouteKey(model))).length}/${group.rows.length}${term ? " matching" : ""})`}>
+        <SettingsSection theme={theme} key={provider} title={`${group.name} (${group.rows.filter((model) => selectedKeys.has(subagentRouteKey(model))).length}/${group.rows.length}${term ? ` · ${t("matches")}` : ""})`}>
           {group.rows.sort((left, right) => left.name.localeCompare(right.name) || left.model.localeCompare(right.model)).map((model) => (
             <SettingsSwitch
               key={subagentRouteKey(model)}
               label={model.name}
-              hint={model.name === model.model ? (model.available ? undefined : "Not in this catalog") : `${model.model}${model.available ? "" : " · Not in this catalog"}`}
+              hint={!model.available ? t("absent") : model.name !== model.model ? model.model : undefined}
               value={selectedKeys.has(subagentRouteKey(model))}
               onValueChange={(checked) => toggle(model, checked)}
               disabled={busy || !view.supported}
@@ -204,58 +205,58 @@ export default function SubagentSettings({ theme, launchRevision, launchSaving }
         </SettingsSection>
       ))}
       {view.supported && groups.size === 0 && (
-        <SettingsSection theme={theme} title="Models">
-          <SettingsRow label={term ? "No matching models" : "No models available"} hint={term ? "Try a different name, ID or provider" : "Check your providers, then refresh"} />
+        <SettingsSection theme={theme} title={t("models")}>
+          <SettingsRow label={term ? t("noMatches") : t("none")} hint={term ? t("trySearch") : t("checkProviders")} />
         </SettingsSection>
       )}
-      <SettingsSection theme={theme} title="All models">
+      <SettingsSection theme={theme} title={t("all")}>
         <SettingsAction
-          label="Available models"
-          hint="Includes models hidden by your search"
-          actionLabel="Select all"
+          label={t("available")}
+          hint={t("includeHidden")}
+          actionLabel={t("selectAll")}
           onPress={selectAvailable}
           disabled={busy || !view.supported || view.models.length === 0 || view.models.every((model) => selectedKeys.has(subagentRouteKey(model)))}
         />
-        <SettingsAction label="Selected models" hint="Clears every choice, including models not shown" actionLabel="Clear" onPress={() => edit({ ...selection, allowedModels: [] })} disabled={busy || !view.supported || selectedKeys.size === 0} />
+        <SettingsAction label={t("selected")} hint={t("clearHint")} actionLabel={t("clear")} onPress={() => edit({ ...selection, allowedModels: [] })} disabled={busy || !view.supported || selectedKeys.size === 0} />
         <SettingsAction
-          label={query.isFetching ? "Refreshing models" : "Refresh models"}
-          hint={dirty ? "Save or discard edits first" : undefined}
-          actionLabel={query.isError ? "Retry" : "Refresh"}
+          label={query.isFetching ? t("refreshing") : t("refreshModels")}
+          hint={dirty ? t("finishEdits") : undefined}
+          actionLabel={query.isError ? t("retry") : t("refresh")}
           onPress={refresh}
           disabled={busy || dirty}
         />
       </SettingsSection>
-      <SettingsSection theme={theme} title="Changes">
+      <SettingsSection theme={theme} title={t("changes")}>
         <SettingsAction
-          label={save.isSuccess ? "Settings saved" : "Save selection"}
-          hint="DSH checks the profile’s model selection when an agent delegates"
+          label={save.isSuccess ? t("saved") : t("saveSelection")}
+          hint={t("saveHint")}
           error={saveError}
-          actionLabel={save.isPending ? "Saving" : "Save"}
+          actionLabel={save.isPending ? t("saving") : t("save")}
           onPress={() => {
             if (!dirty || busy || emptyEnabled || conflict || launchChanged || !view.supported || query.isError) return;
             save.mutate({ input: { profile: view.profile, revision: view.revision, selection }, launchRevision });
           }}
           disabled={!dirty || busy || emptyEnabled || conflict || launchChanged || !view.supported || query.isError}
         />
-        <SettingsAction label="Reload saved settings" hint="Discards your unsaved changes" actionLabel="Discard and refresh" onPress={discardAndRefresh} disabled={busy || (!dirty && !save.isError)} />
+        <SettingsAction label={t("reload")} hint={t("discardHint")} actionLabel={t("discard")} onPress={discardAndRefresh} disabled={busy || (!dirty && !save.isError)} />
       </SettingsSection>
     </>
   );
 
   return (
     <>
-      <SettingsSection theme={theme} title="Subagents">
+      <SettingsSection theme={theme} title={t("subagents")}>
         <SettingsAction
-          label={`Model selection: ${selection.enabled ? "On" : "Off"}${save.isPending ? " · Saving…" : dirty ? " · Unsaved changes" : ""}`}
-          hint={`${selection.allowedModels.length} selected · ${view.models.length} available`}
-          actionLabel={!hasModal && editorOpen ? "Close editor" : "Edit models"}
+          label={[selection.enabled ? t("enabled") : t("disabled"), save.isPending ? t("saving") : dirty ? t("unsaved") : null].filter(Boolean).join(" · ")}
+          hint={summary}
+          actionLabel={!hasModal && editorOpen ? t("close") : t("edit")}
           onPress={() => setEditorOpen((value) => hasModal || !value)}
-          error={emptyEnabled ? "Select at least one model, or turn off Use selected models." : saveError}
+          error={emptyEnabled ? t("empty") : saveError}
         />
         {feedback}
       </SettingsSection>
       {hasModal ? (
-        <Modal title="Subagent models" open={editorOpen} onOpenChange={setEditorOpen}>
+        <Modal title={t("title")} open={editorOpen} onOpenChange={setEditorOpen}>
           <Modal.Content>{editor}</Modal.Content>
         </Modal>
       ) : editorOpen ? editor : null}

@@ -1,4 +1,5 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { SettingsCard } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import { Text, View } from "react-native";
 
@@ -9,14 +10,14 @@ export default function SettingsSection({ title, theme, children }: {
   children: ReactNode;
 }) {
   return (
-    <View style={{ marginBottom: 24 }}>
+    <View style={{ marginBottom: 18 }}>
       <Text
         accessibilityRole="header"
-        style={{ color: theme.colors.foreground, fontSize: 18, fontWeight: "600", marginHorizontal: 16, marginBottom: 8 }}
+        style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.lg ?? 16, fontWeight: "600", marginHorizontal: 2, marginBottom: 8 }}
       >
         {title}
       </Text>
-      <View>{children}</View>
+      <SettingsCard>{children}</SettingsCard>
     </View>
   );
 }
