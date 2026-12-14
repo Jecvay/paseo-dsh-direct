@@ -218,6 +218,27 @@ test("keeps an existing web-template paseo profile and does not create the new d
   assert.deepEqual(f.warnings, []);
 });
 
+test("selects the profile named by the plugin-owned variable in the launch environment", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-dsh-wiring-env-"));
+  const named = path.join(home, "profiles", "existing");
+  await mkdir(named, { recursive: true });
+  await writeFile(path.join(named, "package.json"), JSON.stringify({
+    dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+  }));
+  const launch = { ...providerLaunch, env: { DSH_HOME: home, PASEO_DSH_DIRECT_PROFILE: "existing" } };
+  const f = await fixture({}, { launch });
+  t.after(async () => {
+    await f.dispose();
+    await rm(home, { recursive: true, force: true });
+  });
+  await f.connect();
+  assert.equal(f.launches[0].options.profile, "existing");
+  // A named profile is used as-is and never created or replaced by the plugin.
+  assert.equal(f.launches[0].options.createIfMissing, undefined);
+  assert.equal((await f.readSubagents()).profile, "existing");
+  assert.deepEqual(f.warnings, []);
+});
+
 test("the contribution hot-reads host settings for provider connect and subagent settings without changing existing bridges", async (t) => {
   const legacy = { executable: "/test/legacy/dsh", profile: "legacy" };
   const f = await fixture(legacy);

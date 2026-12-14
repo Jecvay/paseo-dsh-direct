@@ -85,7 +85,7 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/119
 - 显式 env / 设置页指定 profile：优先，缺失时仍报错。
 - `PASEO_DSH_DIRECT_PROFILE` 选中已有 profile；旧名 `PASEO_DSH_PROFILE` 仍然生效；两者同时设置时新名优先；会话环境不能覆盖其中任何一个。
 - `npm run build`、`typecheck`、`test`、`verify:generated`、`verify:package`、`verify:notes`、`verify:docs` 通过；四路 simplify 与独立 review 完成；CI 在最终 HEAD 上通过。
-- 单元测试覆盖：新目录优先、web 模板 `paseo` 沿用、带其他 bundle 的 web 模板沿用、外来 bridge bundle 不沿用、manifest 不可读不沿用、默认目录无 manifest、非空目录或文件目标不被替换、显式 profile 不自动创建、会话环境不能改 DSH home/profile、缓存键随 profile 与 DSH home 变化。
+- 单元测试覆盖：新目录优先、web 模板 `paseo` 沿用、带其他 bundle 的 web 模板沿用、外来 bridge bundle 不沿用、manifest 不可读不沿用、默认目录无 manifest、非空目录或文件目标不被替换、显式 profile 不自动创建、会话环境不能改 DSH home/profile、启动环境里的 `PASEO_DSH_DIRECT_PROFILE` 经 `index.server.ts` 传到桥启动选项、缓存键随 profile 与 DSH home 变化。
 - 候选 PR 与图解就绪，向本人请求合并与发布批准；未获批准不合并、不发布。
 
 ## 风险
@@ -101,5 +101,6 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/119
 - 候选实现：`shared/profile.ts`（默认名与旧名）、`server/default-profile.ts`（只读解析与一次性 stderr 说明）、`server/dsh-home.ts`、`server/plugin-env.ts`（专属 profile 变量与旧名回退）；`index.server.ts` / `server/provider.ts` 让默认值查找跟着请求的 launch 环境；`ensureDshProfile` 用 `createIfMissing` 区分默认 profile 与显式 profile。桥内部 fallback、客户端设置页、smoke 与 e2e helper 同步更新。
 - 真实 dsh `0.3.0-rc.1` 在临时 DSH home 跑了 7 次 `npm run smoke:bridge`（不调用模型）：干净 home 创建 `profiles/paseo-dsh-direct` 并报告该 profile；已有 web 模板 `paseo` 时报告 `paseo` 且不创建新目录；已有 `dsh-paseo-bridge` 组成时打印未接管说明并报告 `paseo-dsh-direct`；`PASEO_DSH_DIRECT_PROFILE`、旧名 `PASEO_DSH_PROFILE`、新名优先（旧名指向不存在 profile）、空白新名回退旧名各启动一次并报告 `smoke-direct`。
 - smoke 与 e2e helper 直接调用 `profileFromEnv`，与插件侧共用同一份变量优先级实现；`currentDshConfigured` 直调验证新名优先、旧名回退、两者都未设置时落到默认 `paseo-dsh-direct`。
-- `npm test`（409 项，406 通过、3 跳过）、`typecheck`、`verify:generated`、`verify:package`、`verify:notes`、`verify:docs` 通过。
+- `server/settings-wiring.test.ts` 走真实 `index.server.ts` 打包路径，验证启动环境里的 `PASEO_DSH_DIRECT_PROFILE` 选中已有 profile，且不自动创建或替换它。
+- `npm test`（410 项，407 通过、3 跳过）、`typecheck`、`verify:generated`、`verify:package`、`verify:notes`、`verify:docs` 通过。
 - 尚未验证：真实 Paseo 客户端上的设置页文案与升级体验，留给本人确认。
