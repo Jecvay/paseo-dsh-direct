@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
+import { defineTranslations } from "@getpaseo/plugin/client";
 import {
   createBackgroundJobsPillController,
   createSelectedJobStore,
@@ -635,6 +636,7 @@ test("client entry adapts across partial hosts, 0.16-0.18 Explorer, 0.19 strict 
 
   const staticModules: Record<string, unknown> = {
     "@getpaseo/plugin/client": {
+      defineTranslations,
       useRpc: noop,
       useSubscription: noop,
       useSettings: noop,
