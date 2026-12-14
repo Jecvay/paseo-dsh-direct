@@ -4,9 +4,9 @@
 
 ## 运行边界
 
-运行链路为 Paseo Daemon → 插件服务端 → DSH 子进程 → `paseo` profile。插件不修改 Paseo 或 DSH 核心。
+运行链路为 Paseo Daemon → 插件服务端 → DSH 子进程 → 默认的 `paseo-dsh-direct` profile。插件不修改 Paseo 或 DSH 核心。
 
-`paseo` profile 由 DSH 官方 `web` 模板生成：bundle 为 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`，后者自带 `standard`、`ptc`、`minimal`、`cordis` 四个 agent preset。启动前 `server/bridge-client.ts` 检查 `$DSH_HOME/profiles/<profile>`（`$DSH_HOME` 为空或未设置时是 `~/.dsh`，解析方式与 DSH 相同）。目录缺失且 profile 是默认的 `paseo` 时，执行一次 `dsh --profile paseo --from-default-profile web --dump-config` 创建它（60 秒超时，输出丢弃）；`PASEO_DSH_PROFILE` 或设置页指定的 profile 缺失时直接报错并给出创建命令。模型路由、默认模型和权限预设属于用户层 `cordis.patch.yml`，插件不改这些字段。
+默认 profile 是 `paseo-dsh-direct`，由 DSH 官方 `web` 模板生成：bundle 为 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`，后者自带 `standard`、`ptc`、`minimal`、`cordis` 四个 agent preset。启动前 `server/bridge-client.ts` 检查 `$DSH_HOME/profiles/<profile>`（`$DSH_HOME` 为空或未设置时是 `~/.dsh`，解析方式与 DSH 相同）；只有目录里存在 `package.json` 才算已有 profile。未显式指定 profile 时，`server/default-profile.ts` 决定生效默认值：`profiles/paseo-dsh-direct` 已存在就用它；否则若早先版本创建的 `profiles/paseo` 仍是 web 模板组成（`package.json` 的 `dsh.profile.bundles` 含上述两个 bundle，且不含插件已知的 `dsh-paseo-bridge`、`@deepseek-ai/dsh-paseo` 两个其他适配器 bridge bundle），继续用 `paseo`，升级用户无需迁移；manifest 不可读或组成属于已知其他适配器时不沿用，并向 stderr 写一行说明。两者都没有时用 `paseo-dsh-direct`，并在目标目录缺失或为空时执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它（60 秒超时，输出丢弃）。这条命令会替换目标目录，所以目录非空但没有 `package.json` 时报错保留，不自动执行。`PASEO_DSH_DIRECT_PROFILE`（旧名 `PASEO_DSH_PROFILE` 仍生效）或设置页指定的 profile 缺失时直接报错并给出创建命令，不自动创建。模型路由、默认模型和权限预设属于用户层 `cordis.patch.yml`，插件不改这些字段。
 
 DSH 桥接以 Cordis 插件形式运行在 DSH 内部。启动时生成临时 patch，先禁用 web 模板里服务浏览器界面的五行，再加载桥接；桥接从同一临时 patch 接收 `session.open.config.mcpServers`，通过 DSH 的 `McpClientHost` 挂载，并保留每个服务器的注册句柄；不持久化的会话把 `session-persistence-jsonl` 的 `root` 覆盖到该进程的临时目录，关闭桥接时随目录删除。子代理选模设置通过下述 DSH 原生设置服务持久化，其余用户配置保持原样。
 
@@ -41,9 +41,9 @@ Paseo 在 `status` 与 `connect` 请求里带 `launch`（`command`、`args`、`e
 3. `launch.command`，`launch.args` 排在 dsh 自己的参数（`--profile` 等）之前。
 4. `PATH` 里的 `dsh`。
 
-profile 的顺序是非空的 `PASEO_DSH_PROFILE`、设置页里非空的 `profile`、默认的 `paseo`。`server/dsh-config.ts` 的 `mergeDshConfigured` 把环境变量和设置页合并成一份 `DshConfigured`（空串与纯空白都算未设置）；`index.server.ts` 用 `server.registerSettings(DSH_SETTINGS)` 注册设置，并在每次起桥、`status()` 和计算目录缓存键时重新 `read()`，所以改动只作用于新会话与新的目录发现，已运行的桥不受影响。设置的状态为 `invalid` 或读取失败时按未设置处理，并向 stderr 写一行说明。
+profile 的顺序是非空的 `PASEO_DSH_DIRECT_PROFILE`（未设置时用旧名 `PASEO_DSH_PROFILE`）、设置页里非空的 `profile`、生效的默认 profile（`paseo-dsh-direct`；早先版本的 web 模板 `paseo` 存在时沿用它）。`server/plugin-env.ts` 定义这两个变量名，`server/dsh-config.ts` 的 `mergeDshConfigured` 把环境变量和设置页合并成一份 `DshConfigured`（空串与纯空白都算未设置），`currentDshConfigured` 再用 `resolveDefaultProfile` 补上未指定的默认值，所以桥启动参数、目录缓存键和子代理设置 token 使用同一个 profile。默认值查找使用桥实际启动的那份环境（Paseo 解析出的 provider 环境）。会话的 `config.env` 可以传普通变量，但不能改 `DSH_HOME`、`PASEO_DSH_EXECUTABLE`、`PASEO_DSH_DIRECT_PROFILE` 或 `PASEO_DSH_PROFILE`，所以目录发现与会话桥始终使用同一个 home 和 profile。目录缓存键也包含生效的 `$DSH_HOME`，避免同一个 profile 名在不同 home 之间复用目录。`index.server.ts` 用 `server.registerSettings(DSH_SETTINGS)` 注册设置，并在每次起桥、`status()` 和计算目录缓存键时重新 `read()`，所以改动只作用于新会话与新的目录发现，已运行的桥不受影响。设置的状态为 `invalid` 或读取失败时按未设置处理，并向 stderr 写一行说明。
 
-`getCatalogCacheKey` 的键由范围（全局或工作区 `cwd`）、生效的启动命令加参数、生效的 profile 组成，因此改动 profile 或可执行文件后，新的目录发现不会复用旧结果。
+`getCatalogCacheKey` 的键由范围（全局或工作区 `cwd`）、生效的启动命令加参数、生效的 profile 与 provider 环境的 `$DSH_HOME` 组成，因此改动 profile、可执行文件或 DSH home 后，新的目录发现不会复用旧结果。目录发现按 provider 环境计算，不使用某个会话的 `config.env`。
 
 ### 桥接就绪等待与宿主时限
 

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
@@ -8,6 +10,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import type { ProviderLaunch, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import type { SettingsDefinition } from "@getpaseo/plugin";
 import type { DshBridge, LaunchBridgeOptions } from "./bridge-client.js";
+import { DEFAULT_PROFILE, LEGACY_PROFILE } from "../shared/profile.js";
 import type { DshSettingsValues } from "../shared/settings.js";
 import type { SubagentSettingsView } from "../shared/subagent-settings.js";
 
@@ -32,7 +35,8 @@ const bundledEntry = build({
       });
       builder.onLoad({ filter: /.*/, namespace: "settings-wiring" }, ({ path: modulePath }) => ({
         contents: modulePath.endsWith("bridge-client.js")
-          ? "export const launchDshBridge = launchDshBridgeMock;"
+          ? `export const launchDshBridge = launchDshBridgeMock;
+export const bridgeEnv = (options) => ({ ...(options.providerLaunch?.env ?? process.env), ...options.env });`
           : `export const DSH_BRIDGE_SOURCE = ${JSON.stringify(bridgeSource)};`,
       }));
     },
@@ -45,7 +49,8 @@ const providerLaunch: ProviderLaunch = {
   env: { DSH_HOME: "/test/dsh-home" },
 };
 
-async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boolean } = {}) {
+async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boolean; launch?: ProviderLaunch } = {}) {
+  const launch = options.launch ?? providerLaunch;
   const launches: Array<{ options: LaunchBridgeOptions; snapshot: LaunchBridgeOptions; bridge: DshBridge; closed: number }> = [];
   const warnings: string[] = [];
   const reads: string[] = [];
@@ -68,7 +73,7 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
       assert.deepEqual(input, { providers: ["dsh-pi"] });
       discovery.push("refresh");
       // The daemon refreshes provider discovery before the settings handler opens its bridge.
-      await provider!.getCatalogCacheKey!({ scope: "global", launch: providerLaunch });
+      await provider!.getCatalogCacheKey!({ scope: "global", launch });
     },
     async listModels(id: string) {
       assert.equal(id, "dsh-pi");
@@ -92,13 +97,13 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
     markLaunched();
     if (launchGate) await launchGate;
     const record = { options, snapshot: { ...structuredClone({ ...options, signal: undefined }), signal: options.signal }, bridge: undefined as unknown as DshBridge, closed: 0 };
-    const profile = options.profile ?? "paseo";
+    const profile = options.profile ?? DEFAULT_PROFILE;
     const view: SubagentSettingsView = {
       supported: true, profile, revision: "native-revision", initialized: true,
       selection: { enabled: false, allowedModels: [] }, models: [], failedProviders: [],
     };
     record.bridge = {
-      executable: options.executable ?? providerLaunch.command,
+      executable: options.executable ?? launch.command,
       initialized: {
         protocolVersion: 1, profile,
         capabilities: { stream: true, approvals: true, questions: true, history: true, cancel: true },
@@ -152,7 +157,7 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
     launches, warnings, reads, discovery, settings, hostProcess, exits, exited, launched,
     releaseLaunch: () => releaseLaunch(),
     async connect() {
-      return provider!.connect({ versions: [1], capabilities: [], launch: providerLaunch });
+      return provider!.connect({ versions: [1], capabilities: [], launch });
     },
     async readSubagents() {
       const handler = handlers.get("subagent-settings.read");
@@ -176,6 +181,63 @@ function assertLaunch(options: LaunchBridgeOptions, expected: DshSettingsValues,
   assert.equal(options.startupTimeoutMs, timeout);
   assert.deepEqual(options.providerLaunch, providerLaunch);
 }
+
+test("resolves an unset profile from the launch environment and marks it for creation", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-dsh-wiring-fresh-"));
+  const launch = { ...providerLaunch, env: { DSH_HOME: home } };
+  const f = await fixture({}, { launch });
+  t.after(async () => {
+    await f.dispose();
+    await rm(home, { recursive: true, force: true });
+  });
+  await f.connect();
+  assert.equal(f.launches[0].options.profile, DEFAULT_PROFILE);
+  assert.equal(f.launches[0].options.createIfMissing, true);
+  assert.equal((await f.readSubagents()).profile, DEFAULT_PROFILE);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("keeps an existing web-template paseo profile and does not create the new default", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-dsh-wiring-legacy-"));
+  const legacy = path.join(home, "profiles", LEGACY_PROFILE);
+  await mkdir(legacy, { recursive: true });
+  await writeFile(path.join(legacy, "package.json"), JSON.stringify({
+    dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+  }));
+  const launch = { ...providerLaunch, env: { DSH_HOME: home } };
+  const f = await fixture({}, { launch });
+  t.after(async () => {
+    await f.dispose();
+    await rm(home, { recursive: true, force: true });
+  });
+  await f.connect();
+  assert.equal(f.launches[0].options.profile, LEGACY_PROFILE);
+  // The reused legacy name is never recreated if its directory disappears.
+  assert.equal(f.launches[0].options.createIfMissing, false);
+  assert.equal((await f.readSubagents()).profile, LEGACY_PROFILE);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("selects the profile named by the plugin-owned variable in the launch environment", async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-dsh-wiring-env-"));
+  const named = path.join(home, "profiles", "existing");
+  await mkdir(named, { recursive: true });
+  await writeFile(path.join(named, "package.json"), JSON.stringify({
+    dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+  }));
+  const launch = { ...providerLaunch, env: { DSH_HOME: home, PASEO_DSH_DIRECT_PROFILE: "existing" } };
+  const f = await fixture({}, { launch });
+  t.after(async () => {
+    await f.dispose();
+    await rm(home, { recursive: true, force: true });
+  });
+  await f.connect();
+  assert.equal(f.launches[0].options.profile, "existing");
+  // A named profile is used as-is and never created or replaced by the plugin.
+  assert.equal(f.launches[0].options.createIfMissing, undefined);
+  assert.equal((await f.readSubagents()).profile, "existing");
+  assert.deepEqual(f.warnings, []);
+});
 
 test("the contribution hot-reads host settings for provider connect and subagent settings without changing existing bridges", async (t) => {
   const legacy = { executable: "/test/legacy/dsh", profile: "legacy" };

@@ -3,7 +3,7 @@ import { describe, it, test } from "node:test";
 import type { ProviderEvent, ProviderInput } from "@getpaseo/plugin/server/provider";
 import type { BridgeInitializeResult, BridgeMethods, BridgeNotifications, BridgeUsage, QuestionAnswer, QuestionItem } from "../shared/bridge-protocol.js";
 import type { DshBridge, SessionLaunch } from "./bridge-client.js";
-import { DEFAULT_PROFILE } from "./bridge-client.js";
+import { DEFAULT_PROFILE } from "../shared/profile.js";
 import { PLUGIN_VERSION } from "./plugin-version.js";
 import { createDshProvider, validateSessionConfig } from "./provider.js";
 import { createFakeClock } from "../scripts/test-fake-clock.js";
@@ -2562,7 +2562,12 @@ describe("dsh catalog cache key", () => {
     assert.equal(await keyFor({ executable: "/a/dsh" }, launch("/p/dsh")), await keyFor({ executable: "/a/dsh" }, launch("/q/dsh")));
   });
 
-  it("observes the latest launch even when the catalog cache key stays unchanged", async () => {
+  it("changes with the DSH home that holds the same profile name", async () => {
+    const launch = (home: string) => ({ scope: "global" as const, launch: { command: "dsh", args: [], env: { DSH_HOME: home } } });
+    assert.notEqual(await keyFor({}, launch("/first")), await keyFor({}, launch("/second")));
+  });
+
+  it("observes the latest launch on every cache-key lookup", async () => {
     const seen: unknown[] = [];
     const provider = createDshProvider({
       observeLaunch: (launch) => { seen.push(launch); },
@@ -2570,9 +2575,23 @@ describe("dsh catalog cache key", () => {
     });
     const first = { command: "dsh", args: [], env: { DSH_HOME: "/first" } };
     const second = { ...first, env: { DSH_HOME: "/second" } };
-    await provider.getCatalogCacheKey!({ scope: "global", launch: first });
-    await provider.getCatalogCacheKey!({ scope: "global", launch: second });
+    const firstKey = await provider.getCatalogCacheKey!({ scope: "global", launch: first });
+    const secondKey = await provider.getCatalogCacheKey!({ scope: "global", launch: second });
     assert.deepEqual(seen, [first, second]);
+    assert.notEqual(firstKey, secondKey);
+  });
+
+  it("reads the configuration against the request launch", async () => {
+    const seen: unknown[] = [];
+    const provider = createDshProvider({
+      configured: (launch) => { seen.push(launch); return {}; },
+      detectDshVersion: async () => "0.3.0",
+      createBridge: async () => { throw new Error("discovery must not create a bridge"); },
+    });
+    const launch = { command: "dsh", args: [], env: { DSH_HOME: "/launch-home" } };
+    await provider.getCatalogCacheKey!({ scope: "global", launch });
+    await provider.status!({ launch });
+    assert.deepEqual(seen, [{ providerLaunch: launch }, { providerLaunch: launch }]);
   });
 
   it("keeps global and per-workspace discovery apart", async () => {

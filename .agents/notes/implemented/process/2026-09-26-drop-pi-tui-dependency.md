@@ -4,7 +4,7 @@ Status: implemented
 
 ## 问题
 
-paseo-dsh-pi 插件当前通过 `--patch` 注入用户既有 `pi-tui` profile 运行。多角度调研(2026-09-26 四路 subagent)与后续源码核查提出一个问题:插件对 pi-tui 的依赖到底是能力依赖还是巧合依赖?若完全去除,需要补齐什么、代价与收益如何?本报告汇总全部证据,供拍板。
+paseo-dsh-direct 插件曾通过 `--patch` 注入用户既有 `pi-tui` profile 运行。多角度调研(2026-09-26 四路 subagent)与后续源码核查提出一个问题:插件对 pi-tui 的依赖到底是能力依赖还是巧合依赖?若完全去除,需要补齐什么、代价与收益如何?本报告汇总全部证据,供拍板。
 
 前因:2026-09-26 路线方针调研(见 [路线方针优化提案](../../proposed/process/2026-09-26-roadmap-multi-angle-research.md))发现核心风险是「dsh + pi-tui + paseo SDK」三方上游耦合。随后三问三答逐步逼近本问题:①官方 SDK 为什么不够用;②paseo 接 Claude Code 用的是 SDK 还是 TUI;③那么我们到底需不需要 pi-tui。
 
@@ -47,14 +47,14 @@ dsh 的差距正在于此:官方 sdk profile 仅 3 请求+4 通知,无 cancel/�
 
 ## 决定
 
-**插件不依赖 pi-tui。** 插件默认启动名为 `paseo` 的 DSH profile,由 DSH 官方 `web` 模板生成(bundle = `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`)。pi-tui 贡献的只是「一张可复制的配置清单 + 一个别人替你追版本的幻觉」,不贡献任何被执行的逻辑;带来的却是版本硬绑死、假握手技术债和两次已发生的事故源。
+**插件不依赖 pi-tui。** 插件默认启动自己的 DSH profile `paseo-dsh-direct`,由 DSH 官方 `web` 模板生成(bundle = `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`)。早先版本创建的 web 模板 `paseo` profile 存在、且没有已知其他适配器的 bridge bundle 时继续沿用,见 [默认 profile 决策](../architecture/2026-12-14-own-default-profile.md)。pi-tui 贡献的只是「一张可复制的配置清单 + 一个别人替你追版本的幻觉」,不贡献任何被执行的逻辑;带来的却是版本硬绑死、假握手技术债和两次已发生的事故源。
 
 - **profile**:官方 `dsh-web-app` 自己就把 standard/ptc/minimal/cordis 四个 preset 挂进组合树,这四个文件与 pi-tui 的 `generated/dsh-presets/*.patch.yml` 逐字节相同,所以不需要自建 bundle 或镜像 preset。官方 acp/headless bundle 不带 preset,因此选 web 模板。
-- **自动创建**:`launchDshBridge` 启动前检查 `$DSH_HOME/profiles/<profile>`(解析方式照 `@deepseek-ai/dsh-home-paths`:非空 `DSH_HOME` 优先,否则 `~/.dsh`)。缺失且 profile 为默认 `paseo` 时执行一次 `dsh --profile paseo --from-default-profile web --dump-config` 创建;`PASEO_DSH_PROFILE` 显式指定的 profile 缺失直接报错并给出创建命令。
+- **自动创建**:`launchDshBridge` 启动前检查 `$DSH_HOME/profiles/<profile>`(解析方式照 `@deepseek-ai/dsh-home-paths`:非空 `DSH_HOME` 优先,否则 `~/.dsh`)。生效的默认 profile 缺失时执行一次 `dsh --profile <默认 profile> --from-default-profile web --dump-config` 创建;`PASEO_DSH_DIRECT_PROFILE`(旧名 `PASEO_DSH_PROFILE` 仍生效)或设置页显式指定的 profile 缺失直接报错并给出创建命令。
 - **运行时 patch**:禁用 `web-startup`、`webserver`、`web-runtime`、`connection`、`api-remotes` 五行,再插入桥。preset 行和会话、工具行不动。`api-remotes` 为什么也要禁,见 [复盘](../bug-fix/2026-09-28-postmortem-api-remotes-swallows-approvals.md)。
 - **桥**:inject 不含 `tuiStartup`,不调用 `markSurfaceMounted`;`appReady`/`appExit` 由 DSH 启动器提供,要求保留。
-- **命名**:Provider 显示名为「DeepSeek Harness」;包名 `paseo-dsh-pi` 与 Provider id `dsh-pi` 不变,避免弄坏已装的 Paseo 配置和已有 agent。
-- **用户层配置**:模型路由(`llm-pi-ai` 的 CPA-an/CPA-rs)、`agent-default-model`、`permission` 写在 `~/.dsh/profiles/paseo/cordis.patch.yml`,插件不改这些字段；子代理选模通过原生设置服务写入，见[子代理模型设置](../feature/2026-10-27-subagent-model-settings.md)。
+- **命名**:Provider 显示名为「DeepSeek Harness」;包名 `paseo-dsh-direct` 与 Provider id `dsh-pi` 保持稳定,避免弄坏已装的 Paseo 配置和已有 agent。
+- **用户层配置**:模型路由(`llm-pi-ai` 的 CPA-an/CPA-rs)、`agent-default-model`、`permission` 写在生效 profile 的 `cordis.patch.yml`(默认 `~/.dsh/profiles/paseo-dsh-direct/cordis.patch.yml`;早先的 web 模板 `paseo` 存在时仍是 `~/.dsh/profiles/paseo/cordis.patch.yml`),插件不改这些字段；子代理选模通过原生设置服务写入，见[子代理模型设置](../feature/2026-10-27-subagent-model-settings.md)。
 
 上游耦合由三方(dsh + pi-tui + paseo SDK)收敛为两方;插件自包含可分发,不再要求用户装第三方 profile。与 [路线方针](../../proposed/process/2026-09-26-roadmap-multi-angle-research.md) 的放弃判据③④(「自建 profile 去掉第三方依赖」)直接衔接。
 

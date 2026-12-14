@@ -49,18 +49,21 @@ Select **DeepSeek Harness** when creating a conversation. The provider ID is `ds
 
 Existing native DSH sessions are exposed through Paseo's **Import session** flow. Resuming a session keeps its native DSH session ID and history. A session held by another DSH client, such as a terminal UI, must be released there first.
 
-The plugin runs the DSH profile `paseo`. On first start it creates that profile from DSH's official `web` template, at `~/.dsh/profiles/paseo` (or under `$DSH_HOME` when set). Put model routes, the default model, and permission presets in `~/.dsh/profiles/paseo/cordis.patch.yml`; the file is a YAML list of DSH patch entries, for example `llm-pi-ai` for provider routes, `agent-default-model`, and `permission`.
+The default DSH profile is `paseo-dsh-direct`. A fresh install creates it from DSH's official `web` template, at `~/.dsh/profiles/paseo-dsh-direct` (or under `$DSH_HOME` when set). An installation that already has the earlier `paseo` profile keeps using it while that profile still carries the `web` template's bundles and neither of the bridge bundles this plugin recognizes in other adapters (`dsh-paseo-bridge`, `@deepseek-ai/dsh-paseo`), so upgrading does not move or copy your settings. A `paseo` profile that fails those checks is left untouched: the plugin uses `paseo-dsh-direct` instead and writes one line to the daemon's stderr. Put model routes, the default model, and permission presets in the active profile's `cordis.patch.yml`; the file is a YAML list of DSH patch entries, for example `llm-pi-ai` for provider routes, `agent-default-model`, and `permission`.
+
+To move an earlier `paseo` profile to the plugin's own name, run the commands where `DSH_HOME` matches the daemon (use `${DSH_HOME:-$HOME/.dsh}` when it is unset). If `$DSH_HOME/profiles/paseo-dsh-direct` does not exist, first run `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config`; `--from-default-profile` replaces and empties an existing target profile, so never run it against a directory that is already in use. If the plugin already created that profile, skip this step. Then copy `$DSH_HOME/profiles/paseo/cordis.patch.yml` into the new profile if the old profile has one, and reinstall any DSH plugins you had added with `dsh plugin --profile paseo add` into `dsh plugin --profile paseo-dsh-direct add`. Keep the old directory until the new profile works; it is your rollback.
 
 Through Paseo's native UI, the provider supports streamed text and reasoning, tool approvals, native plan review, tool-returned images, and user questions. It also supports subagent subsessions, MCP server passthrough, slash commands, usage and turn metrics, cancellation, and persistent session recovery.
 
 ## Settings and environment variables
 
-Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Setting connection settings apply to newly started bridges; running sessions keep their existing `dsh`.
+Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Connection settings apply to newly started bridges; running sessions keep their existing `dsh`.
 
 | Variable | Effect |
 |---|---|
 | `PASEO_DSH_EXECUTABLE` | Selects the `dsh` executable; takes precedence over the settings screen and the Paseo setting below. |
-| `PASEO_DSH_PROFILE` | Selects another existing DSH profile; default: `paseo`. Takes precedence over the settings screen. A profile named here is not created automatically. |
+| `PASEO_DSH_DIRECT_PROFILE` | Selects another existing DSH profile; default: `paseo-dsh-direct` (an eligible `paseo` profile from an earlier version stays in use). Takes precedence over the settings screen. A profile named here is not created automatically. |
+| `PASEO_DSH_PROFILE` | The earlier name for the same setting; still honored, and `PASEO_DSH_DIRECT_PROFILE` wins when both are set. |
 
 The provider registers `command: ["dsh"]`, so Paseo's own provider configuration can override the executable and its environment without an environment variable:
 
@@ -72,6 +75,10 @@ The executable is chosen in this order: `PASEO_DSH_EXECUTABLE`, then the setting
 
 On Windows, npm's `dsh.cmd` / `dsh.ps1` and the `dsh` that DSH Desktop registers both work. With only DSH Desktop installed, no separate `dsh` is needed: when `PATH` has no `dsh`, the plugin uses the `dsh` bundled in Desktop's default install. A `dsh` on `PATH` takes precedence over Desktop.
 
+### Provider name
+
+In plugin settings, enable **在 Provider 名称中显示插件作者** to show `DeepSeek Harness (Jecvay)` in the provider list and conversation switch prompt. The switch defaults to off and applies to the selected host. Paseo saves this name in its host provider configuration. A custom provider name configured by the host takes precedence and disables this switch.
+
 ### Startup timeout
 
 The **Startup timeout** field under **Connection** sets how long to wait for the bridge to become ready after spawning `dsh`. It accepts whole seconds from `1` to `600`; leaving it blank uses the `15`-second default. It has no environment variable override and applies to every newly started bridge (session creation/recovery, model catalog and session history queries, and subagent settings reads/writes); running bridges keep their configuration.
@@ -80,7 +87,7 @@ Slow cold starts can exceed the default: one Windows 11 report measured `22`–`
 
 Paseo `0.16.0` and `0.21.2` impose an outer `30`-second timeout on establishing a Provider connection and on generic plugin RPC requests, so a larger bridge timeout does not guarantee that a model catalog query or subagent settings operation can wait that long. After a host request times out, the underlying task or settings save may still finish; check current state before retrying. The event path for opening a session after connecting (`session.open`) does not have an equivalent outer timer in those versions, and `600` seconds is only an input bound rather than a whole-operation guarantee.
 
-Paseo stores plugin settings per plugin ID (the installation record), under `plugin-settings/<plugin-id>/dsh.json`; the default installation uses `plugin-settings/paseo-dsh-direct/dsh.json`. Updating, reloading, disabling, or restarting the plugin keeps them. Paseo rejects installing a second source under an existing ID. To switch source, remove the existing installation first; removal deletes its settings. Note the `Startup timeout` you need before removing it, install the new source, then enter the value again. Installing under a new `--id` creates a separate installation with its own defaults and does not reuse the old value. Because removing the plugin is a Paseo lifecycle action, the plugin cannot migrate the deleted settings for you.
+Paseo stores connection settings per plugin ID (the installation record), under `plugin-settings/<plugin-id>/dsh.json`; the default installation uses `plugin-settings/paseo-dsh-direct/dsh.json`. Updating, reloading, disabling, or restarting the plugin keeps them. Paseo rejects installing a second source under an existing ID. To switch source, remove the existing installation first; removal deletes its settings. Note the `Startup timeout` you need before removing it, install the new source, then enter the value again. Installing under a new `--id` creates a separate installation with its own defaults and does not reuse the old value. Because removing the plugin is a Paseo lifecycle action, the plugin cannot migrate the deleted settings for you.
 
 Creating the default profile (`60`s), checking startup configuration (`20`s), and the subsequent initialization request (`bridge.initialize`, `30`s) keep separate deadlines. Longer ready waits can also delay connection close.
 

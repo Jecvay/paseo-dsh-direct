@@ -29,6 +29,7 @@ import { SubagentSettings } from "./subagent-settings.js";
 import { canStopSessionRuntime, SubagentRunTracker } from "./runtime-safety.js";
 import { MAX_BRIDGE_JOB_OUTPUT_BYTES, slashLine } from "../../shared/bridge-protocol.js";
 import type { ToolImageOutcome } from "../../shared/bridge-protocol.js";
+import { DEFAULT_PROFILE } from "../../shared/profile.js";
 import { materializeToolImages } from "./tool-images.js";
 import type {
   ApprovalOutcome,
@@ -179,7 +180,7 @@ export class BridgeService {
     private readonly ctx: HostContext,
     private readonly notify: Notify,
     private readonly imagesDir: string,
-    private readonly profile = "paseo",
+    private readonly profile = DEFAULT_PROFILE,
     private readonly helpers?: HostHelpers,
     mcpServers?: McpServerHandles,
   ) {

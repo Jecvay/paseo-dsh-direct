@@ -4,12 +4,14 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { BridgeInitializeResult } from "../shared/bridge-protocol.js";
+import { DEFAULT_PROFILE } from "../shared/profile.js";
 import { MAX_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
+import { resolveDshHome } from "./dsh-home.js";
 import {
   assertBridgeHandshake,
   assertSurfaceRowsPresent,
+  bridgeEnv,
   createBridgePatch,
-  DEFAULT_PROFILE,
   DISABLED_SURFACE_ROWS,
   dumpedRowIds,
   ensureDshProfile,
@@ -19,10 +21,44 @@ import {
   describeNullIdResponse,
   parseBridgeLine,
   resolveDshExecutable,
-  resolveDshHome,
   resolveDshLaunch,
   startupTimeoutError,
 } from "./bridge-client.js";
+
+describe("bridgeEnv", () => {
+  it("keeps plugin-owned variables and DSH home out of session overrides", () => {
+    assert.deepEqual(
+      bridgeEnv({
+        providerLaunch: {
+          command: "dsh",
+          args: [],
+          env: {
+            DSH_HOME: "/daemon",
+            PASEO_DSH_DIRECT_PROFILE: "daemon-direct",
+            PASEO_DSH_PROFILE: "daemon-legacy",
+            PASEO_DSH_EXECUTABLE: "/daemon/dsh",
+            FOO: "a",
+          },
+        },
+        env: {
+          DSH_HOME: "/session",
+          PASEO_DSH_DIRECT_PROFILE: "session-direct",
+          PASEO_DSH_PROFILE: "session-legacy",
+          PASEO_DSH_EXECUTABLE: "/session/dsh",
+          BAR: "b",
+        },
+      }),
+      {
+        DSH_HOME: "/daemon",
+        PASEO_DSH_DIRECT_PROFILE: "daemon-direct",
+        PASEO_DSH_PROFILE: "daemon-legacy",
+        PASEO_DSH_EXECUTABLE: "/daemon/dsh",
+        FOO: "a",
+        BAR: "b",
+      },
+    );
+  });
+});
 
 describe("resolveDshHome", () => {
   it("follows DSH_HOME, ignores a blank value, and expands a tilde", () => {
@@ -72,10 +108,10 @@ describe("ensureDshProfile", () => {
     const home = path.join(root, "home");
     const log = path.join(root, "calls.log");
     const executable = path.join(root, "fake-dsh");
-    // Records its arguments and creates the profile directory like `dsh --from-default-profile`.
+    // Records its arguments and creates the profile like `dsh --from-default-profile`.
     await writeFile(
       executable,
-      `#!/bin/sh\necho "$@" >> "${log}"\nmkdir -p "$DSH_HOME/profiles/$2"\necho tree\n`,
+      `#!/bin/sh\necho "$@" >> "${log}"\nmkdir -p "$DSH_HOME/profiles/$2"\nprintf '{}' > "$DSH_HOME/profiles/$2/package.json"\necho tree\n`,
     );
     await chmod(executable, 0o755);
     return { root, home, log, executable, env: { ...process.env, DSH_HOME: home } };
@@ -87,7 +123,7 @@ describe("ensureDshProfile", () => {
     await writeFile(f.executable, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(record)}, String(process.pid));\nsetInterval(() => {}, 1000);\n`, { mode: 0o755 });
     const controller = new AbortController();
     try {
-      const creating = ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env, signal: controller.signal });
+      const creating = ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env, createIfMissing: true, signal: controller.signal });
       while (true) {
         try { await stat(record); break; }
         catch { await new Promise((resolve) => setTimeout(resolve, 10)); }
@@ -104,8 +140,8 @@ describe("ensureDshProfile", () => {
   it("creates the default profile once from the web template", async () => {
     const f = await fixture();
     try {
-      await ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env });
-      await ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env });
+      await ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env, createIfMissing: true });
+      await ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env, createIfMissing: true });
       assert.ok((await stat(path.join(f.home, "profiles", DEFAULT_PROFILE))).isDirectory());
       assert.equal(
         await readFile(f.log, "utf8"),
@@ -120,12 +156,61 @@ describe("ensureDshProfile", () => {
     const f = await fixture();
     try {
       await assert.rejects(
-        ensureDshProfile({ executable: f.executable, profile: "custom", env: f.env }),
-        /DSH profile "custom" does not exist.*--from-default-profile web/,
+        ensureDshProfile({ executable: f.executable, profile: "custom", env: f.env, createIfMissing: false }),
+        /DSH profile "custom" is not usable.*--from-default-profile web/,
       );
       await assert.rejects(stat(f.log));
       await mkdir(path.join(f.home, "profiles", "custom"), { recursive: true });
-      await ensureDshProfile({ executable: f.executable, profile: "custom", env: f.env });
+      await writeFile(path.join(f.home, "profiles", "custom", "package.json"), "{}");
+      await ensureDshProfile({ executable: f.executable, profile: "custom", env: f.env, createIfMissing: false });
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not treat a directory without a manifest as an existing profile", async () => {
+    const f = await fixture();
+    try {
+      await mkdir(path.join(f.home, "profiles", DEFAULT_PROFILE), { recursive: true });
+      await ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env, createIfMissing: true });
+      assert.equal(
+        await readFile(f.log, "utf8"),
+        `--profile ${DEFAULT_PROFILE} --from-default-profile web --dump-config\n`,
+      );
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a non-empty directory without a manifest instead of replacing it", async () => {
+    const f = await fixture();
+    try {
+      const directory = path.join(f.home, "profiles", DEFAULT_PROFILE);
+      await mkdir(directory, { recursive: true });
+      await writeFile(path.join(directory, "user-note.txt"), "keep");
+      await assert.rejects(
+        ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env, createIfMissing: true }),
+        /not usable.*not an empty directory/,
+      );
+      assert.equal(await readFile(path.join(directory, "user-note.txt"), "utf8"), "keep");
+      await assert.rejects(stat(f.log));
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not replace a file at the default profile path", async () => {
+    const f = await fixture();
+    try {
+      const target = path.join(f.home, "profiles", DEFAULT_PROFILE);
+      await mkdir(path.join(f.home, "profiles"), { recursive: true });
+      await writeFile(target, "keep");
+      await assert.rejects(
+        ensureDshProfile({ executable: f.executable, profile: DEFAULT_PROFILE, env: f.env, createIfMissing: true }),
+        /not usable.*not an empty directory/,
+      );
+      assert.equal(await readFile(target, "utf8"), "keep");
+      await assert.rejects(stat(f.log));
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }
@@ -253,6 +338,7 @@ describe("bridge frame decoding", () => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-unicode-frames-"));
     const home = path.join(root, "home");
     await mkdir(path.join(home, "profiles", "fixture"), { recursive: true });
+    await writeFile(path.join(home, "profiles", "fixture", "package.json"), "{}");
     const text = "before\u2028middle\u2029after";
     const script = `
       const args = process.argv.slice(1);
@@ -325,6 +411,7 @@ describe("bridge ready deadline", () => {
     const home = path.join(root, "home");
     const record = path.join(root, "child.json");
     await mkdir(path.join(home, "profiles", "fixture"), { recursive: true });
+    await writeFile(path.join(home, "profiles", "fixture", "package.json"), "{}");
     const script = `
       const fs = require('node:fs');
       const path = require('node:path');
@@ -449,5 +536,103 @@ describe("assertBridgeHandshake", () => {
       () => assertBridgeHandshake({ ...base, missing: ["agents.resume", "llm"] }, "0.3.0"),
       /DSH 0\.3\.0.*agents\.resume, llm/,
     );
+  });
+});
+
+describe("launchDshBridge profile choice", () => {
+  async function fixture() {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-dsh-launch-profile-"));
+    const home = path.join(root, "home");
+    const log = path.join(root, "calls.log");
+    const executable = path.join(root, "fake-dsh");
+    const rows = DISABLED_SURFACE_ROWS.map((id) => `- id: ${id}`).join("\n");
+    await writeFile(executable, `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, args.join(' ') + '\\n');
+const profile = args[args.indexOf('--profile') + 1];
+if (args.includes('--from-default-profile')) {
+  const dir = path.join(process.env.DSH_HOME, 'profiles', profile);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+  process.exit(0);
+}
+if (args.includes('--dump-config')) {
+  console.log(${JSON.stringify(rows)});
+  process.exit(0);
+}
+const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
+send({ jsonrpc: '2.0', method: 'bridge.ready', params: {} });
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const request = JSON.parse(line);
+  if (request.method === 'bridge.initialize') send({ jsonrpc: '2.0', id: request.id, result: { protocolVersion: 1, catalog: { models: [], presets: [] }, capabilities: {} } });
+  else if (request.method === 'bridge.shutdown') process.exit(0);
+});
+`, { mode: 0o755 });
+    return { root, home, log, executable, env: { ...process.env, DSH_HOME: home } as Record<string, string> };
+  }
+
+  it("creates the plugin default from the web template when no profile is named", async () => {
+    const f = await fixture();
+    try {
+      const bridge = await launchDshBridge({
+        bridgeSource: "",
+        executable: f.executable,
+        providerLaunch: { command: f.executable, args: [], env: f.env },
+      });
+      await bridge.close();
+      const calls = (await readFile(f.log, "utf8")).trim().split("\n");
+      assert.equal(calls[0], `--profile ${DEFAULT_PROFILE} --from-default-profile web --dump-config`);
+      assert.ok(calls.includes(`--profile ${DEFAULT_PROFILE} --dump-config`));
+      assert.ok(calls.some((line) => line.startsWith(`--profile ${DEFAULT_PROFILE} --patch `)));
+      assert.ok((await stat(path.join(f.home, "profiles", DEFAULT_PROFILE, "package.json"))).isFile());
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it("launches an existing web-template paseo profile without creating or changing it", async () => {
+    const f = await fixture();
+    try {
+      const legacy = path.join(f.home, "profiles", "paseo");
+      await mkdir(legacy, { recursive: true });
+      await writeFile(path.join(legacy, "package.json"), JSON.stringify({
+        dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+      }));
+      const patch = path.join(legacy, "cordis.patch.yml");
+      await writeFile(patch, "custom: true\n");
+      const bridge = await launchDshBridge({
+        bridgeSource: "",
+        executable: f.executable,
+        providerLaunch: { command: f.executable, args: [], env: f.env },
+      });
+      await bridge.close();
+      const calls = (await readFile(f.log, "utf8")).trim().split("\n");
+      assert.ok(calls.every((line) => !line.includes("--from-default-profile")));
+      assert.ok(calls.some((line) => line.startsWith("--profile paseo --patch ")));
+      assert.equal(await readFile(patch, "utf8"), "custom: true\n");
+      await assert.rejects(stat(path.join(f.home, "profiles", DEFAULT_PROFILE)));
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a missing explicit profile before spawning dsh", async () => {
+    const f = await fixture();
+    try {
+      await assert.rejects(
+        launchDshBridge({
+          bridgeSource: "",
+          profile: "missing",
+          executable: f.executable,
+          providerLaunch: { command: f.executable, args: [], env: f.env },
+        }),
+        /not usable.*--from-default-profile web/,
+      );
+      await assert.rejects(stat(f.log));
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
   });
 });

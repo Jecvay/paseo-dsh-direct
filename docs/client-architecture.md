@@ -1,6 +1,6 @@
 # 客户端呈现
 
-Provider 在 Paseo 中显示为 `DeepSeek Harness`，标识为 `dsh-pi`。手机、桌面和 Web 使用 Paseo 原生新建对话、时间线、权限与历史导入界面。
+Provider 在 Paseo 中默认显示为 `DeepSeek Harness`，标识为 `dsh-pi`。手机、桌面和 Web 使用 Paseo 原生新建对话、时间线、权限与历史导入界面。
 
 ## 原生界面
 
@@ -12,11 +12,13 @@ DSH 原生子代理在父会话时间线里呈现为 `sub_agent` 启动卡片；
 
 ## 设置页
 
-插件在 Paseo 设置里注册 `DeepSeek Harness` 页（`client/settings-screen.tsx`，图标 `Settings`）。`Connection` 区域通过 SDK 的 `useSettings(DSH_SETTINGS)` 读写 `Executable`、`Profile` 和 `Startup timeout`，设置定义在 `shared/settings.ts`，保存范围是当前宿主。`Executable`、`Profile` 留空表示不设置，对应环境变量优先。
+插件在 Paseo 设置里注册 `DeepSeek Harness` 页（`client/settings-screen.tsx`，图标 `Settings`）。`Connection` 区域通过 SDK 的 `useSettings(DSH_SETTINGS)` 读写 `Executable`、`Profile` 和 `Startup timeout`，设置定义在 `shared/settings.ts`，保存范围是当前宿主。`Executable`、`Profile` 留空表示不设置，对应环境变量优先；`Profile` 留空时生效的是插件的默认 profile（新装为 `paseo-dsh-direct`，早先版本的合格 `paseo` 继续沿用），输入框占位符显示新默认名。
+
+「在 Provider 名称中显示插件作者」默认关闭。开启后，Paseo 在当前宿主的 Provider 列表和会话切换提示中显示 `DeepSeek Harness (Jecvay)`。开关只更新 Paseo 为 `dsh-pi` 保存的显示名。用户在宿主上配置了其他名称时，设置页禁用开关。
 
 `Startup timeout` 是桥接就绪等待，接受 1–600 整数秒，留空或纯空白用默认 15 秒，没有环境变量覆盖。提示建议冷启动较慢的机器（例如 Windows）使用 120–300 秒，并提示 Paseo 自身的连接时限仍然适用。非法值只忽略这一项，其他字段照常生效。保存后对所有新桥接生效，涵盖会话创建/恢复、目录/历史发现和子代理设置读写；运行中的桥接不变。该窗口只覆盖 spawn 到 `bridge.ready`，前置 profile 创建（60 秒）、配置检查（20 秒）和后续 `bridge.initialize`（30 秒）各有独立时限；较长等待也可能延长连接关闭等待。600 秒是策略上限。当前生效值由 Provider 状态诊断报告，可用 `paseo provider diagnostic dsh-pi` 核对。Paseo 0.16.0 和 0.21.2 对 Provider connect 设 30 秒外层时限；更大的设置只作用于连接建立后的新桥接（例如 `session.open`），首次连接仍可能在 30 秒被宿主结束，且宿主的连接超时消息不会点名该设置。
 
-插件设置按 Paseo 插件 ID（安装记录）保存，位于 `plugin-settings/<插件 ID>/dsh.json`；默认安装 ID 为 `paseo-dsh-direct`。原地更新、重载、停用和 daemon 重启保留设置；Paseo 拒绝在已有 ID 上安装第二个来源。要切换来源，必须先移除现有安装，而移除会删除该 ID 的设置目录。移除前记下需要的 `Startup timeout`，装好新来源后重新填写；用新的 `--id` 安装会得到独立安装和默认设置，不会复用旧值。插件无法迁移已被宿主删除的设置。
+连接设置按 Paseo 插件 ID（安装记录）保存，位于 `plugin-settings/<插件 ID>/dsh.json`；默认安装 ID 为 `paseo-dsh-direct`。原地更新、重载、停用和 daemon 重启保留设置；Paseo 拒绝在已有 ID 上安装第二个来源。要切换来源，必须先移除现有安装，而移除会删除该 ID 的设置目录。移除前记下需要的 `Startup timeout`，装好新来源后重新填写；用新的 `--id` 安装会得到独立安装和默认设置，不会复用旧值。插件无法迁移已被宿主删除的设置。
 
 Paseo 0.16.0 和 0.21.2 对 Provider connect 和普通插件 RPC 设有 30 秒外层时限，设置更长的桥接等待不保证目录发现或子代理设置操作能等待同样长的时间。RPC 超时不保证取消底层任务，子代理设置保存可能稍后提交；重试前应重新读取并核对状态。已连接的 `session.open` 事件路径没有同类计时器。设置选择顺序及固定版本源码依据见[服务端架构](server-architecture.md#桥接就绪等待与宿主时限)。
 
@@ -44,4 +46,4 @@ Paseo 0.16.0 和 0.21.2 对 Provider connect 和普通插件 RPC 设有 30 秒�
 
 ## DSH 界面扩展范围
 
-`paseo` profile 由 DSH 官方 `web` 模板生成，运行时配置和扩展注册照常加载，打开浏览器界面的几行在启动时禁用。注册成功不代表该扩展在 Paseo 中具备功能；依赖浏览器或终端界面的回调与呈现需要另行适配。浏览器端的界面插件、终端菜单、快捷键和主题属于 DSH 自己界面的能力，不会自动转换成 Paseo 手机组件。
+默认 profile 由 DSH 官方 `web` 模板生成，运行时配置和扩展注册照常加载，打开浏览器界面的几行在启动时禁用。注册成功不代表该扩展在 Paseo 中具备功能；依赖浏览器或终端界面的回调与呈现需要另行适配。浏览器端的界面插件、终端菜单、快捷键和主题属于 DSH 自己界面的能力，不会自动转换成 Paseo 手机组件。

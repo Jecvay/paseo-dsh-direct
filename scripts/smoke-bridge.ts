@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { launchDshBridge, LIST_SESSIONS_TIMEOUT_MS } from '../server/bridge-client.js'
 import { DSH_BRIDGE_SOURCE } from '../server/generated-bridge.js'
+import { profileFromEnv } from '../server/plugin-env.js'
 import type { DshSessionEvent, DshStreamFrame } from '../shared/bridge-protocol.js'
 
 const PROMPT = 'Reply with exactly PASEO_DSH_ALPHA_OK. Do not use tools.'
@@ -19,7 +20,7 @@ async function run(withPrompt: boolean): Promise<void> {
   const bridge = await launchDshBridge({
     bridgeSource: DSH_BRIDGE_SOURCE,
     executable: process.env.PASEO_DSH_EXECUTABLE,
-    profile: process.env.PASEO_DSH_PROFILE,
+    profile: profileFromEnv(process.env),
   })
   try {
     const initialized = bridge.initialized

@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import type { InteractionRequest } from "../shared/bridge-protocol.js";
 import { launchDshBridge, resolveDshExecutable, type DshBridge } from "./bridge-client.js";
 import { DSH_BRIDGE_SOURCE } from "./generated-bridge.js";
+import { profileFromEnv } from "./plugin-env.js";
 
 // Real dsh and a real model: runs only with DEEPSEEK_API_KEY set and dsh runnable.
 const executable = resolveDshExecutable(process.env.PASEO_DSH_EXECUTABLE);
@@ -60,7 +61,7 @@ describe("approval and user question round trips (real dsh)", { skip }, () => {
     const bridge = await launchDshBridge({
       bridgeSource: DSH_BRIDGE_SOURCE,
       executable: process.env.PASEO_DSH_EXECUTABLE,
-      profile: process.env.PASEO_DSH_PROFILE,
+      profile: profileFromEnv(process.env),
       ephemeral: true,
     });
     try {
