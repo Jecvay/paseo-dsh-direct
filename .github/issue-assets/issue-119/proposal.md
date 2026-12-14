@@ -99,6 +99,7 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/119
 ## 实现与验证结果
 
 - 候选实现：`shared/profile.ts`（默认名与旧名）、`server/default-profile.ts`（只读解析与一次性 stderr 说明）、`server/dsh-home.ts`、`server/plugin-env.ts`（专属 profile 变量与旧名回退）；`index.server.ts` / `server/provider.ts` 让默认值查找跟着请求的 launch 环境；`ensureDshProfile` 用 `createIfMissing` 区分默认 profile 与显式 profile。桥内部 fallback、客户端设置页、smoke 与 e2e helper 同步更新。
-- 真实 dsh `0.3.0-rc.1` 在临时 DSH home 跑了 `npm run smoke:bridge`（不调用模型）：干净 home 创建 `profiles/paseo-dsh-direct` 并报告该 profile；已有 web 模板 `paseo` 时报告 `paseo` 且不创建新目录；已有 `dsh-paseo-bridge` 组成时打印未接管说明并报告 `paseo-dsh-direct`。`PASEO_DSH_DIRECT_PROFILE` 选中已有 profile；旧名 `PASEO_DSH_PROFILE` 仍能选中同一 profile；两者同时设置时新名优先（旧名指向不存在 profile 也能启动）。`currentDshConfigured` 直接调用验证了同样的优先级与默认值。
+- 真实 dsh `0.3.0-rc.1` 在临时 DSH home 跑了 7 次 `npm run smoke:bridge`（不调用模型）：干净 home 创建 `profiles/paseo-dsh-direct` 并报告该 profile；已有 web 模板 `paseo` 时报告 `paseo` 且不创建新目录；已有 `dsh-paseo-bridge` 组成时打印未接管说明并报告 `paseo-dsh-direct`；`PASEO_DSH_DIRECT_PROFILE`、旧名 `PASEO_DSH_PROFILE`、新名优先（旧名指向不存在 profile）、空白新名回退旧名各启动一次并报告 `smoke-direct`。
+- smoke 与 e2e helper 直接调用 `profileFromEnv`，与插件侧共用同一份变量优先级实现；`currentDshConfigured` 直调验证新名优先、旧名回退、两者都未设置时落到默认 `paseo-dsh-direct`。
 - `npm test`（409 项，406 通过、3 跳过）、`typecheck`、`verify:generated`、`verify:package`、`verify:notes`、`verify:docs` 通过。
 - 尚未验证：真实 Paseo 客户端上的设置页文案与升级体验，留给本人确认。

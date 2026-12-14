@@ -66,6 +66,11 @@ describe("dsh profile precedence", () => {
       "legacy",
     );
     assert.equal(mergeDshConfigured({ PASEO_DSH_PROFILE: "legacy" }, undefined).profile, "legacy");
+    assert.equal(mergeDshConfigured({ PASEO_DSH_PROFILE: " " }, { profile: "set" }).profile, "set");
+    assert.equal(
+      mergeDshConfigured({ PASEO_DSH_DIRECT_PROFILE: " ", PASEO_DSH_PROFILE: " " }, { profile: "set" }).profile,
+      "set",
+    );
     assert.equal(mergeDshConfigured({ PASEO_DSH_DIRECT_PROFILE: " " }, { profile: " set " }).profile, "set");
     assert.equal(mergeDshConfigured({}, { profile: "" }).profile, undefined);
     assert.equal(mergeDshConfigured({}, undefined).profile, undefined);

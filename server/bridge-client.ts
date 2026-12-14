@@ -9,7 +9,7 @@ import { detectDshVersion } from "./dsh-version.js";
 import { spawnDsh } from "./dsh-spawn.js";
 import { resolveDefaultProfile } from "./default-profile.js";
 import { dshProfilePath } from "./dsh-home.js";
-import { PLUGIN_OWNED_ENV } from "./plugin-env.js";
+import { LEGACY_PROFILE_ENV, PLUGIN_OWNED_ENV, PROFILE_ENV } from "./plugin-env.js";
 import { warnToStderr } from "./warnings.js";
 import { DEFAULT_PROFILE } from "../shared/profile.js";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
@@ -185,7 +185,7 @@ export async function ensureDshProfile(options: {
     throw new Error(
       `DSH profile "${options.profile}" is not usable at ${directory} (no package.json). ` +
         `Create it with \`dsh --profile ${options.profile} --from-default-profile ${DEFAULT_PROFILE_TEMPLATE} --dump-config\`, ` +
-        `or clear the profile in the DeepSeek Harness plugin settings and unset PASEO_DSH_DIRECT_PROFILE / PASEO_DSH_PROFILE ` +
+        `or clear the profile in the DeepSeek Harness plugin settings and unset ${PROFILE_ENV} / ${LEGACY_PROFILE_ENV} ` +
         `to let the plugin use its default profile.`,
     );
   }

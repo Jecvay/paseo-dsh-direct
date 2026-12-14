@@ -1,8 +1,6 @@
 /**
- * The profile this plugin creates and uses when neither the plugin's profile
- * environment variable (`PASEO_DSH_DIRECT_PROFILE`, or the earlier
- * `PASEO_DSH_PROFILE`) nor the settings screen names one and no eligible
- * earlier `paseo` profile exists; see `server/default-profile.ts`.
+ * The profile this plugin creates and uses when nothing selects one and no
+ * eligible earlier `paseo` profile exists; see `server/default-profile.ts`.
  */
 export const DEFAULT_PROFILE = "paseo-dsh-direct";
 

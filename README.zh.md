@@ -72,7 +72,7 @@ paseo plugin update paseo-dsh-direct --yes     # 安装可用的版本
 | 设置项 | 作用 |
 |---|---|
 | **Executable** | 指定 `dsh` 命令或绝对路径；设置 `PASEO_DSH_EXECUTABLE` 时以环境变量优先。 |
-| **Profile** | 指定使用的 DSH profile（默认 `paseo-dsh-direct`；早先版本创建的合格 `paseo` profile 继续沿用）；设置 `PASEO_DSH_DIRECT_PROFILE` 时优先（旧名 `PASEO_DSH_PROFILE` 仍然可用）。显式指定的 profile 不会自动创建。 |
+| **Profile** | 指定使用的 DSH profile（默认 `paseo-dsh-direct`；早先版本创建的合格 `paseo` profile 继续沿用）；设置 `PASEO_DSH_DIRECT_PROFILE` 时优先，旧名 `PASEO_DSH_PROFILE` 仍然可用、仅在新名未设置时生效。显式指定的 profile 不会自动创建。 |
 | **Startup timeout** | 启动 `dsh` 后等待桥接就绪信号的秒数（`1`–`600`，默认 `15`）。冷启动较慢时可设 `120`–`300`，但 Paseo 自身的首次连接时限仍可能先生效。等待范围与宿主时限详见[服务端架构](docs/server-architecture.md#桥接就绪等待与宿主时限)。 |
 | **Subagents** | 通过 **Edit models** 按模型名或提供方搜索并勾选子代理可用模型。profile 未显式配置子代理模型时，首次初始化默认全选，后续新增模型需手动勾选，详见[客户端架构](docs/client-architecture.md#设置页)。 |
 

@@ -50,7 +50,7 @@ dsh 的差距正在于此:官方 sdk profile 仅 3 请求+4 通知,无 cancel/�
 **插件不依赖 pi-tui。** 插件默认启动自己的 DSH profile `paseo-dsh-direct`,由 DSH 官方 `web` 模板生成(bundle = `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-web-app`)。早先版本创建的 web 模板 `paseo` profile 存在、且没有已知其他适配器的 bridge bundle 时继续沿用,见 [默认 profile 决策](../architecture/2026-12-14-own-default-profile.md)。pi-tui 贡献的只是「一张可复制的配置清单 + 一个别人替你追版本的幻觉」,不贡献任何被执行的逻辑;带来的却是版本硬绑死、假握手技术债和两次已发生的事故源。
 
 - **profile**:官方 `dsh-web-app` 自己就把 standard/ptc/minimal/cordis 四个 preset 挂进组合树,这四个文件与 pi-tui 的 `generated/dsh-presets/*.patch.yml` 逐字节相同,所以不需要自建 bundle 或镜像 preset。官方 acp/headless bundle 不带 preset,因此选 web 模板。
-- **自动创建**:`launchDshBridge` 启动前检查 `$DSH_HOME/profiles/<profile>`(解析方式照 `@deepseek-ai/dsh-home-paths`:非空 `DSH_HOME` 优先,否则 `~/.dsh`)。生效的默认 profile 缺失时执行一次 `dsh --profile <默认 profile> --from-default-profile web --dump-config` 创建;`PASEO_DSH_PROFILE` 或设置页显式指定的 profile 缺失直接报错并给出创建命令。
+- **自动创建**:`launchDshBridge` 启动前检查 `$DSH_HOME/profiles/<profile>`(解析方式照 `@deepseek-ai/dsh-home-paths`:非空 `DSH_HOME` 优先,否则 `~/.dsh`)。生效的默认 profile 缺失时执行一次 `dsh --profile <默认 profile> --from-default-profile web --dump-config` 创建;`PASEO_DSH_DIRECT_PROFILE`(旧名 `PASEO_DSH_PROFILE` 仍生效)或设置页显式指定的 profile 缺失直接报错并给出创建命令。
 - **运行时 patch**:禁用 `web-startup`、`webserver`、`web-runtime`、`connection`、`api-remotes` 五行,再插入桥。preset 行和会话、工具行不动。`api-remotes` 为什么也要禁,见 [复盘](../bug-fix/2026-09-28-postmortem-api-remotes-swallows-approvals.md)。
 - **桥**:inject 不含 `tuiStartup`,不调用 `markSurfaceMounted`;`appReady`/`appExit` 由 DSH 启动器提供,要求保留。
 - **命名**:Provider 显示名为「DeepSeek Harness」;包名 `paseo-dsh-direct` 与 Provider id `dsh-pi` 保持稳定,避免弄坏已装的 Paseo 配置和已有 agent。

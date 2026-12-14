@@ -26,19 +26,36 @@ import {
 } from "./bridge-client.js";
 
 describe("bridgeEnv", () => {
-  it("keeps the plugin-owned profile and DSH home out of session overrides", () => {
+  it("keeps plugin-owned variables and DSH home out of session overrides", () => {
     assert.deepEqual(
       bridgeEnv({
-        providerLaunch: { command: "dsh", args: [], env: { DSH_HOME: "/daemon", FOO: "a" } },
+        providerLaunch: {
+          command: "dsh",
+          args: [],
+          env: {
+            DSH_HOME: "/daemon",
+            PASEO_DSH_DIRECT_PROFILE: "daemon-direct",
+            PASEO_DSH_PROFILE: "daemon-legacy",
+            PASEO_DSH_EXECUTABLE: "/daemon/dsh",
+            FOO: "a",
+          },
+        },
         env: {
           DSH_HOME: "/session",
-          PASEO_DSH_DIRECT_PROFILE: "direct",
-          PASEO_DSH_PROFILE: "other",
+          PASEO_DSH_DIRECT_PROFILE: "session-direct",
+          PASEO_DSH_PROFILE: "session-legacy",
           PASEO_DSH_EXECUTABLE: "/session/dsh",
           BAR: "b",
         },
       }),
-      { DSH_HOME: "/daemon", FOO: "a", BAR: "b" },
+      {
+        DSH_HOME: "/daemon",
+        PASEO_DSH_DIRECT_PROFILE: "daemon-direct",
+        PASEO_DSH_PROFILE: "daemon-legacy",
+        PASEO_DSH_EXECUTABLE: "/daemon/dsh",
+        FOO: "a",
+        BAR: "b",
+      },
     );
   });
 });
