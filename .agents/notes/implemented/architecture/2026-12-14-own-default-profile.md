@@ -46,11 +46,11 @@ DSH 没有 profile 注册表、锁或重命名命令；`--from-default-profile` 
 ## 怎么验证的
 
 - `server/default-profile.test.ts` 覆盖：新 home、web 模板 `paseo` 沿用、带额外 bundle 的 web 模板沿用、外来 bridge bundle 不沿用、manifest 不可读不沿用、新默认目录优先。
-- `server/dsh-config.test.ts` 覆盖 profile 覆盖顺序（`PASEO_DSH_DIRECT_PROFILE` → `PASEO_DSH_PROFILE` → 设置页）、空白值按未设置、未指定 profile 时填入生效默认值、显式 profile 跳过查找。
+- `server/dsh-config.test.ts` 覆盖 profile 覆盖的优先级（`PASEO_DSH_DIRECT_PROFILE` → `PASEO_DSH_PROFILE` → 设置页）、空白值按未设置、未指定 profile 时填入生效默认值、显式 profile 跳过查找。
 - `server/bridge-client.test.ts` 覆盖默认 profile 缺失时只创建一次、显式 profile 缺失报错、没有 manifest 的目录不算已有 profile。
 - `server/bridge-client.test.ts` 还覆盖非空但无 manifest 的目录不会被替换、会话环境不能覆盖 DSH home、executable 与两个 profile 变量，且 provider 环境里的同名值会保留。
 - `server/provider.test.ts` 覆盖目录缓存键随生效 profile 和 `$DSH_HOME` 变化，并确认 `configured` 拿到请求的 launch。
-- 用真实 dsh 0.3.0-rc.1 在临时 DSH home 跑了真实 smoke（不调用模型）：干净 home 创建 `profiles/paseo-dsh-direct` 并报告该 profile；已有 web 模板 `paseo` 时报告 `paseo` 且不创建新目录；已有 `dsh-paseo-bridge` 组成时打印未接管说明、报告 `paseo-dsh-direct`；`PASEO_DSH_DIRECT_PROFILE` 与旧名 `PASEO_DSH_PROFILE` 各选中一次已有 profile。
+- 用真实 dsh 0.3.0-rc.1 在临时 DSH home 跑了 `npm run smoke:bridge`（不调用模型）：干净 home 创建 `profiles/paseo-dsh-direct` 并报告该 profile；已有 web 模板 `paseo` 时报告 `paseo` 且不创建新目录；已有 `dsh-paseo-bridge` 组成时打印未接管说明、报告 `paseo-dsh-direct`；`PASEO_DSH_DIRECT_PROFILE` 与旧名 `PASEO_DSH_PROFILE` 各选中一次已有 profile。
 - `currentDshConfigured` 直调验证新名优先、旧名回退、两者都未设置时落到默认 `paseo-dsh-direct`。
 - 完整 `npm test`、`typecheck`、`verify:generated`、`verify:package`、`verify:notes`、`verify:docs` 通过。
 - 真实 Paseo 客户端上的设置页文案和升级体验未在本轮自动验收，留给本人确认。
