@@ -16,6 +16,8 @@ import { createDshProvider } from "./server/provider.js";
 import type { ProviderConnection, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { createSubagentSettingsAccess } from "./server/subagent-settings.js";
 import { readSubagentSettings, saveSubagentSettings } from "./shared/subagent-settings.js";
+import { readProviderName, setProviderName } from "./shared/provider-name.js";
+import { getProviderName, updateProviderName } from "./server/provider-name.js";
 
 const HOST_EXIT_EVENTS = ["disconnect", "SIGTERM", "SIGINT"] as const;
 // A pending host request must not keep an orphaned worker alive after its host is gone.
@@ -32,6 +34,8 @@ type ProviderDiscoveryApi = {
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(DSH_SETTINGS);
+  server.handle(readProviderName, (_input, { paseo }) => getProviderName(paseo.config));
+  server.handle(setProviderName, ({ enabled }, { paseo }) => updateProviderName(paseo.config, enabled));
   let providerLaunch: ProviderLaunch | undefined;
   // Read per call, not once: a changed setting applies to new sessions and new catalog discovery.
   // The default profile lookup follows the environment the bridge actually launches with.

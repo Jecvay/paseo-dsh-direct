@@ -73,6 +73,7 @@ Adjust plugin settings in Paseo under **Settings → Plugins** (open the setting
 |---|---|
 | **Executable** | Path or command for `dsh`. Overridden by `PASEO_DSH_EXECUTABLE`. |
 | **Profile** | DSH profile name (default: `paseo-dsh-direct`; an eligible `paseo` profile from an earlier version stays in use). Overridden by `PASEO_DSH_DIRECT_PROFILE`; the earlier `PASEO_DSH_PROFILE` still works and is used only when the new name is unset. Named profiles are not auto-created. |
+| **在 Provider 名称中显示插件作者** | Show the plugin author in the provider name. Off by default. Turn it on to see `DeepSeek Harness (Jecvay)` in the provider list and conversation switch prompt on this host. |
 | **Startup timeout** | Seconds (`1`–`600`, default `15`) to wait for the bridge ready signal after spawning `dsh`. Slow cold starts may need `120`–`300`; Paseo's own first-connection limit may still apply. See [timeout limits](docs/en/installation.md#startup-timeout). |
 | **Subagents** | Search and pick which models subagents may use via **Edit models**. A profile without subagent model settings starts with all available models selected. Models added later require opt-in. See [subagent models](docs/en/installation.md#subagent-models). |
 

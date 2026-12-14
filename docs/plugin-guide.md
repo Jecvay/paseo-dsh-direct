@@ -89,6 +89,8 @@ git ls-remote --tags origin refs/tags/vX.Y.Z
 
 ## 运行配置
 
+同时安装多个 DSH 插件时，可在本插件设置页打开「在 Provider 名称中显示插件作者」。开关默认关闭，开启后当前宿主显示 `DeepSeek Harness (Jecvay)`。如果宿主已为这个 Provider 配置其他名称，设置页保留该名称并禁用开关。
+
 默认启动 `dsh --profile paseo-dsh-direct`（`dsh` 的选择见下），使用 Daemon 可见的 DSH home（`$DSH_HOME`，未设置时为 `~/.dsh`）与凭证。默认 profile 的目录不存在或为空时，插件先执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它；目录非空但没有 `package.json` 时直接报错，不替换。早先版本创建的 `paseo` profile 仍是 web 模板组成、且没有已知其他适配器的 bridge 时继续沿用，不重建也不复制。模型路由、默认模型和权限预设写在该 profile 的 `cordis.patch.yml`。可在 Paseo 的 Settings → Plugins 中打开该插件的设置页（`dsh executable`、`dsh profile`，留空表示不设置）或启动 Daemon 的环境中设置；`PASEO_DSH_DIRECT_PROFILE`（旧名 `PASEO_DSH_PROFILE`，两者同时设置时新名优先）优先于设置页。设置页的改动对新会话生效，已运行的会话保留原来的 dsh。
 
 | 环境变量 | 用途 |

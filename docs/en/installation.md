@@ -57,7 +57,7 @@ Through Paseo's native UI, the provider supports streamed text and reasoning, to
 
 ## Settings and environment variables
 
-Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Setting connection settings apply to newly started bridges; running sessions keep their existing `dsh`.
+Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Connection settings apply to newly started bridges; running sessions keep their existing `dsh`.
 
 | Variable | Effect |
 |---|---|
@@ -75,6 +75,10 @@ The executable is chosen in this order: `PASEO_DSH_EXECUTABLE`, then the setting
 
 On Windows, npm's `dsh.cmd` / `dsh.ps1` and the `dsh` that DSH Desktop registers both work. With only DSH Desktop installed, no separate `dsh` is needed: when `PATH` has no `dsh`, the plugin uses the `dsh` bundled in Desktop's default install. A `dsh` on `PATH` takes precedence over Desktop.
 
+### Provider name
+
+In plugin settings, enable **在 Provider 名称中显示插件作者** to show `DeepSeek Harness (Jecvay)` in the provider list and conversation switch prompt. The switch defaults to off and applies to the selected host. Paseo saves this name in its host provider configuration. A custom provider name configured by the host takes precedence and disables this switch.
+
 ### Startup timeout
 
 The **Startup timeout** field under **Connection** sets how long to wait for the bridge to become ready after spawning `dsh`. It accepts whole seconds from `1` to `600`; leaving it blank uses the `15`-second default. It has no environment variable override and applies to every newly started bridge (session creation/recovery, model catalog and session history queries, and subagent settings reads/writes); running bridges keep their configuration.
@@ -83,7 +87,7 @@ Slow cold starts can exceed the default: one Windows 11 report measured `22`–`
 
 Paseo `0.16.0` and `0.21.2` impose an outer `30`-second timeout on establishing a Provider connection and on generic plugin RPC requests, so a larger bridge timeout does not guarantee that a model catalog query or subagent settings operation can wait that long. After a host request times out, the underlying task or settings save may still finish; check current state before retrying. The event path for opening a session after connecting (`session.open`) does not have an equivalent outer timer in those versions, and `600` seconds is only an input bound rather than a whole-operation guarantee.
 
-Paseo stores plugin settings per plugin ID (the installation record), under `plugin-settings/<plugin-id>/dsh.json`; the default installation uses `plugin-settings/paseo-dsh-direct/dsh.json`. Updating, reloading, disabling, or restarting the plugin keeps them. Paseo rejects installing a second source under an existing ID. To switch source, remove the existing installation first; removal deletes its settings. Note the `Startup timeout` you need before removing it, install the new source, then enter the value again. Installing under a new `--id` creates a separate installation with its own defaults and does not reuse the old value. Because removing the plugin is a Paseo lifecycle action, the plugin cannot migrate the deleted settings for you.
+Paseo stores connection settings per plugin ID (the installation record), under `plugin-settings/<plugin-id>/dsh.json`; the default installation uses `plugin-settings/paseo-dsh-direct/dsh.json`. Updating, reloading, disabling, or restarting the plugin keeps them. Paseo rejects installing a second source under an existing ID. To switch source, remove the existing installation first; removal deletes its settings. Note the `Startup timeout` you need before removing it, install the new source, then enter the value again. Installing under a new `--id` creates a separate installation with its own defaults and does not reuse the old value. Because removing the plugin is a Paseo lifecycle action, the plugin cannot migrate the deleted settings for you.
 
 Creating the default profile (`60`s), checking startup configuration (`20`s), and the subsequent initialization request (`bridge.initialize`, `30`s) keep separate deadlines. Longer ready waits can also delay connection close.
 

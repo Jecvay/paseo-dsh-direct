@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
-  <title id="title">Issue #119 · 全新环境下的默认 DSH profile（配置目录）改用插件自己的名字</title>
-  <desc id="desc">上半部分：三个 Paseo 到 DSH 的插件都默认写同一个 profiles/paseo 目录，几个插件都往目录里装自己的组件，组成取决于安装顺序；后装插件可能装上了却不工作，或两个插件的桥接组件同时挂进同一个 DSH 进程并互相干扰。下半部分：默认名改为 paseo-dsh-direct；已存在的 paseo 只在仍是 web 模板组成且不含已知外来桥接组件时只读沿用，其他组成不接管并新建；不移动、不复制任何目录。显式覆盖改用插件专属的 PASEO_DSH_DIRECT_PROFILE，早先的 PASEO_DSH_PROFILE 继续可用，两者同时设置时新名优先。底部：全新环境不再共用 paseo 目录，符合条件的升级保留模型路由与权限，旧目录不被删除、可回滚；已用真实 dsh 验证新环境新装、旧配置沿用与外来组成不接管三种场景，尚未发布。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1130" viewBox="0 0 1600 1130" role="img" aria-labelledby="title desc">
+  <title id="title">Issue #119 · 区分 DSH 配置目录和 Paseo Provider 名称</title>
+  <desc id="desc">上半部分：三个 Paseo 到 DSH 的插件都默认写同一个 profiles/paseo 目录，几个插件都往目录里装自己的组件，组成取决于安装顺序；后装插件可能装上了却不工作，或两个插件的桥接组件同时挂进同一个 DSH 进程并互相干扰。下半部分：默认名改为 paseo-dsh-direct；已存在的 paseo 只在仍是 web 模板组成且不含已知外来桥接组件时只读沿用，其他组成不接管并新建；不移动、不复制任何目录。显式覆盖改用插件专属的 PASEO_DSH_DIRECT_PROFILE，早先的 PASEO_DSH_PROFILE 继续可用，两者同时设置时新名优先。底部：全新环境不再共用 paseo 目录，符合条件的升级保留模型路由与权限，旧目录不被删除、可回滚；已用真实 dsh 验证新环境新装、旧配置沿用与外来组成不接管三种场景。设置页可开启作者后缀以区分同名 Provider。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536277"/></marker>
     <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
@@ -19,8 +19,8 @@
       .good { fill: none; stroke: #226c59; stroke-width: 3.5; marker-end: url(#good-arrow); }
     </style>
   </defs>
-  <rect width="1600" height="1000" fill="#f6f7f9"/>
-  <text class="title" x="60" y="72">Issue #119 · 全新环境下的默认 DSH profile 改用插件自己的名字</text>
+  <rect width="1600" height="1130" fill="#f6f7f9"/>
+  <text class="title" x="60" y="72">Issue #119 · 区分 DSH 配置目录和 Paseo Provider 名称</text>
   <text class="sub" x="60" y="112">三个 Paseo→DSH 适配器都默认写 profiles/paseo；本次让全新环境不再共用，旧 paseo 符合条件则保留，并新增插件专属的 profile 覆盖变量</text>
 
   <rect x="50" y="140" width="1500" height="320" rx="24" fill="#fff" stroke="#dce1e8" stroke-width="2"/>
@@ -29,7 +29,7 @@
   <rect x="80" y="215" width="300" height="62" rx="14" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
   <text class="node" x="230" y="255">本插件</text>
   <rect x="80" y="292" width="300" height="62" rx="14" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
-  <text class="node" x="230" y="332">liuxing7954/paseo-dsh</text>
+  <text class="node2" x="230" y="332">liuxing7954/paseo-dsh</text>
   <rect x="80" y="369" width="300" height="62" rx="14" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
   <text class="node" x="230" y="409">renat3u/dsh-paseo</text>
 
@@ -96,5 +96,8 @@
   <rect x="1030" y="884" width="470" height="64" rx="14" fill="#fff" stroke="#a9b4c2" stroke-width="2"/>
   <text class="node2" x="1265" y="925">旧目录不被改动，可回滚</text>
 
-  <text class="sub" x="80" y="972">已验证（真实 dsh）：新环境新装、旧配置沿用、外来组成不接管 · 尚未发布</text>
+  <text class="sub" x="80" y="972">已验证（真实 dsh）：新环境新装、旧配置沿用、外来组成不接管</text>
+  <rect x="50" y="998" width="1500" height="106" rx="24" fill="#eaf3f0"/>
+  <text class="section" x="80" y="1040">在 Provider 名称中显示插件作者</text>
+  <text class="sub" x="80" y="1080">默认关闭：DeepSeek Harness　→　开启后：DeepSeek Harness (Jecvay)　·　对应 Provider 列表及会话切换提示</text>
 </svg>

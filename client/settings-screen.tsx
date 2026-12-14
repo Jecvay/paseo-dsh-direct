@@ -6,13 +6,14 @@ import { useRef } from "react";
 import { DEFAULT_STARTUP_TIMEOUT_SECONDS, DSH_SETTINGS, MAX_STARTUP_TIMEOUT_SECONDS, type DshSettingsValues } from "../shared/settings.js";
 import { DEFAULT_PROFILE, LEGACY_PROFILE } from "../shared/profile.js";
 import SubagentSettings from "./subagent-settings.js";
+import ProviderNameSettings from "./provider-name.js";
 
 const EXECUTABLE_HINT = "DSH command or path; environment takes priority";
 const PROFILE_HINT = `Default: ${DEFAULT_PROFILE}. A ${LEGACY_PROFILE} profile from an earlier version is reused when it still has DSH's web template and no other adapter's bridge; environment takes priority`;
 const STARTUP_TIMEOUT_HINT = `Wait for the bridge ready signal after dsh starts; ${DEFAULT_STARTUP_TIMEOUT_SECONDS}s by default, up to ${MAX_STARTUP_TIMEOUT_SECONDS}s. Slow cold starts (for example Windows) may need 120-300s; Paseo may still time out the first connection`;
 
 /** Edits the dsh executable, profile and startup timeout that the server reads when it launches a bridge. */
-export default function DshSettingsScreen({ theme }: PluginSurfaceProps) {
+export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
   const settings = useSettings(DSH_SETTINGS);
   const draftState = useRef<{ revision: string | undefined; edits: DshSettingsValues }>({
     revision: undefined,
@@ -67,6 +68,7 @@ export default function DshSettingsScreen({ theme }: PluginSurfaceProps) {
 
   return (
     <ScrollView>
+      <ProviderNameSettings key={host.id} host={host} theme={theme} />
       <SettingsSection title="Connection" theme={theme}>
         <SettingsInput
           key={`executable-${revision}`}

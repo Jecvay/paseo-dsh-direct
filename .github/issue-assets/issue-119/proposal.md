@@ -103,4 +103,12 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/119
 - smoke 与 e2e helper 直接调用 `profileFromEnv`，与插件侧共用同一份变量优先级实现；`currentDshConfigured` 直调验证新名优先、旧名回退、两者都未设置时落到默认 `paseo-dsh-direct`。
 - `server/settings-wiring.test.ts` 走真实 `index.server.ts` 打包路径，验证启动环境里的 `PASEO_DSH_DIRECT_PROFILE` 选中已有 profile，且不自动创建或替换它。
 - `npm test`（410 项，407 通过、3 跳过）、`typecheck`、`verify:generated`、`verify:package`、`verify:notes`、`verify:docs` 通过。
-- 尚未验证：真实 Paseo 客户端上的设置页文案与升级体验，留给本人确认。
+- Profile 阶段未在真实客户端验收设置页。
+
+## 在 Provider 名称中显示插件作者
+
+报告者还需要在 Providers 列表和会话切换提示里区分同名插件。设置页提供「在 Provider 名称中显示插件作者」，默认关闭，开启后显示 `DeepSeek Harness (Jecvay)`。
+
+Paseo 在插件启动时同步注册 Provider，宿主配置支持单独覆盖显示名。设置页通过 RPC 只读写当前宿主 `dsh-pi` 的 label，Provider ID、会话和 DSH profile 各自保持独立。Paseo 负责保存设置并更新 Provider 列表。宿主已自定义名称或用同一 ID 配置其他 Provider 时，开关禁用。验收覆盖初始状态、双向切换、已有自定义名称和其他 Provider 配置的保留。
+
+在隔离的 Paseo 0.16.0 和 0.21.2 daemon 上验证了默认关闭、开启和关闭后的名称、其他配置保留及默认 profile 创建。React 组件交互测试覆盖设置页开关读写、自定义名称保护和读取失败重试。Paseo 0.21.2 的会话切换提示读取同一份 Provider 快照。

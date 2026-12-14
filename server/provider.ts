@@ -1,3 +1,4 @@
+import { DSH_PROVIDER_LABEL } from "../shared/provider-name.js";
 import { randomUUID } from "node:crypto";
 import {
   negotiateProviderCapabilities,
@@ -193,7 +194,7 @@ interface SessionState {
 export function createDshProvider(options: DshProviderOptions): ProviderRegistration {
   return {
     id: "dsh-pi",
-    label: "DeepSeek Harness",
+    label: DSH_PROVIDER_LABEL,
     description: "Direct connection to the local DeepSeek Harness (dsh)",
     icon: "dsh.svg",
     getCatalogCacheKey: async (request) => {
