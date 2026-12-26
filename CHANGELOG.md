@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3
+
+- Validate the 0.3 line against dsh 0.3.0-rc.5 and point the install instructions at it. dsh numbers its releases with an `-rc.N` suffix and tags `0.3.0-rc.5` as `latest` on npm, so `0.3.0-rc.5` is the current 0.3 release, not a preview.
+- No runtime or configuration changes. Plugin 0.3.x matches every dsh 0.3.x and ignores the `-rc.N` suffix, so 0.3.2 already runs on dsh 0.3.0-rc.5 and updating is optional; this release changes only the documented baseline. If you do update to 0.3.3, reload the plugin afterwards.
+
 ## 0.3.2
 
 - Plugin settings and the subagent model editor now follow your Paseo language. Supported languages include Arabic, Brazilian Portuguese, English, French, Japanese, Korean, Russian, Simplified Chinese and Spanish.
