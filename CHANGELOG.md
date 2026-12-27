@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Add DSH Agent Teams controls. When the active DSH profile mounts the Agent Teams service, open sessions can enable or disable DSH Agent Teams from Paseo session settings while idle, and the control follows changes made in DSH. Plugin settings under **Agent Teams** choose whether new sessions follow the DSH profile's own default, enable Agent Teams, or disable it; resumed sessions keep DSH's saved choice.
+- Profiles without the Agent Teams service hide the session control and behave as before. No Paseo minimum version change; update the plugin to 0.4.1 and reload it.
+
 ## 0.4.0
 
 - Support dsh 0.4.x, including the current dsh 0.4.0-rc.1 release. Plugin 0.4.x matches every dsh 0.4.x and ignores the `-rc.N` suffix. Users staying on dsh 0.3.x can pin `npm:paseo-dsh-direct@0.3.3`.
