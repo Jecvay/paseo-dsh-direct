@@ -14,13 +14,13 @@ DSH 原生子代理在父会话时间线里呈现为 `sub_agent` 启动卡片；
 
 设置页和子代理模型编辑器通过 Paseo 的 `useTranslation` 跟随当前客户端语言，支持简体中文、英语、日语、韩语、西班牙语、法语、巴西葡萄牙语、俄语和阿拉伯语。缺少翻译时使用英语。模型名称、路径、profile 名称及宿主返回的诊断信息保留原文。插件详情页顶部的名称和简介由 Paseo 根据安装来源和插件目录信息展示。
 
-插件在 Paseo 设置里注册 `DeepSeek Harness` 页（`client/settings-screen.tsx`，图标 `Settings`）。「连接」区域通过 SDK 的 `useSettings(DSH_SETTINGS)` 读写「可执行文件」「配置名称」和「启动超时」，设置定义在 `shared/settings.ts`，保存范围是当前宿主。`Executable`、`Profile` 留空表示不设置，对应环境变量优先；`Profile` 留空时生效的是插件的默认 profile（新装为 `paseo-dsh-direct`，早先版本的合格 `paseo` 继续沿用），输入框占位符显示新默认名。「Agent Teams」区域用 `SettingsSwitch` 控制新会话是否默认启用 DSH Agent Teams；开关未触碰且此前未保存该字段时保持未设置，沿用 DSH profile 的 `agent-team` 默认值；保存连接设置时保留已保存的 `agentTeamsDefault`。
+插件在 Paseo 设置里注册 `DeepSeek Harness` 页（`client/settings-screen.tsx`，图标 `Settings`）。「连接」区域通过 SDK 的 `useSettings(DSH_SETTINGS)` 读写「可执行文件」「配置名称」和「启动超时」，设置定义在 `shared/settings.ts`，保存范围是当前宿主。`Executable`、`Profile` 留空表示不设置，对应环境变量优先；`Profile` 留空时生效的是插件的默认 profile（新装为 `paseo-dsh-direct`，早先版本的合格 `paseo` 继续沿用），输入框占位符显示新默认名。「Agent Teams」区域用 `SettingsSelect` 控制新会话默认值，三态为沿用 DSH profile 默认值（未保存 `agentTeamsDefault`）、开启（`true`）与关闭（`false`）；未触碰时保存保留已保存字段，选择沿用 profile 默认值会显式清除已保存字段。两个区域共用同一份保存文档，由 Agent Teams 区域内的「保存设置」一次写入；该选择只影响新会话。
 
 「在 Provider 名称中显示插件作者」默认关闭。开启后，Paseo 在当前宿主的 Provider 列表和会话切换提示中显示 `DeepSeek Harness (Jecvay)`。开关只更新 Paseo 为 `dsh-pi` 保存的显示名。用户在宿主上配置了其他名称时，设置页禁用开关。
 
 `Startup timeout` 是桥接就绪等待，接受 1–600 整数秒，留空或纯空白用默认 15 秒，没有环境变量覆盖。冷启动较慢时可设为 120–300 秒，Paseo 自身的连接时限仍然适用。非法值只忽略这一项，其他字段照常生效。保存后对所有新桥接生效，涵盖会话创建/恢复、目录/历史发现和子代理设置读写；运行中的桥接不变。该窗口只覆盖 spawn 到 `bridge.ready`，前置 profile 创建（60 秒）、配置检查（20 秒）和后续 `bridge.initialize`（30 秒）各有独立时限；较长等待也可能延长连接关闭等待。600 秒是策略上限。当前生效值由 Provider 状态诊断报告，可用 `paseo provider diagnostic dsh-pi` 核对。Paseo 0.16.0、0.21.2 和 0.22.4 对 Provider connect 设 30 秒外层时限；更大的设置只作用于连接建立后的新桥接（例如 `session.open`），首次连接仍可能在 30 秒被宿主结束，且宿主的连接超时消息不会点名该设置。
 
-当桥接初始化声明 `teamMode` 能力（profile 挂载 `agentTeams` 服务）时，Provider 的会话设置新增「Agent Teams」开关。开关值跟随会话打开结果与原生 `team/mode` 事件；切换时向桥接发送 `session.configure` 的 `teamMode`。新会话默认值取显式设置，未设置时取设置页的 `agentTeamsDefault`，再未设置时沿用 DSH profile 的 `agent-team` 默认值；恢复会话沿用原生会话的持久选择。profile 不支持时不显示开关，也不下发 `teamMode`。
+当桥接初始化声明 `teamMode` 能力（profile 挂载 `agentTeams` 服务）时，Provider 的会话设置新增「Agent Teams」开关。开关值跟随会话打开结果与原生 `team/mode` 事件；会话空闲时切换会向桥接发送 `session.configure` 的 `teamMode`。新会话默认值取显式设置，未设置时取设置页的 `agentTeamsDefault`，再未设置时沿用 DSH profile 的 `agent-team` 默认值；恢复会话沿用原生会话的持久选择。profile 不支持时不显示会话开关，新建会话不下发 `teamMode`；直接经 `session.configure` 发来的 `teamMode` 由桥接拒绝。
 
 连接设置按 Paseo 插件 ID（安装记录）保存，位于 `plugin-settings/<插件 ID>/dsh.json`；默认安装 ID 为 `paseo-dsh-direct`。原地更新、重载、停用和 daemon 重启保留设置；Paseo 拒绝在已有 ID 上安装第二个来源。要切换来源，必须先移除现有安装，而移除会删除该 ID 的设置目录。移除前记下需要的 `Startup timeout`，装好新来源后重新填写；用新的 `--id` 安装会得到独立安装和默认设置，不会复用旧值。插件无法迁移已被宿主删除的设置。
 

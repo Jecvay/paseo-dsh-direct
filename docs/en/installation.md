@@ -69,7 +69,7 @@ Instead of copying, you can point the plugin's `Profile` setting or `PASEO_DSH_D
 
 ## Settings and environment variables
 
-Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Connection settings apply to newly started bridges; running sessions keep their existing `dsh`.
+Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Connection settings apply to newly started bridges; running sessions keep their existing `dsh`. Press **Save settings** in the **Agent Teams** section to save connection settings and the new-session Agent Teams default together.
 
 | Variable | Effect |
 |---|---|
@@ -105,9 +105,9 @@ Creating the default profile (`60`s), checking startup configuration (`20`s), an
 
 ### Agent Teams
 
-DSH's native Agent Teams mode adds the shared task board and Team policy prompt to a session. When the active DSH profile mounts the Agent Teams service, the provider shows an **Agent Teams** toggle in the session settings. Switching it writes the session's native `team/mode` selection, and the toggle follows `team/mode` events from any source. Profiles without the service hide the toggle and omit team-mode requests; stored team-mode choices are ignored when a session opens.
+DSH's native Agent Teams mode adds the shared task board and Team policy prompt to a session. When the active DSH profile mounts the Agent Teams service, the provider shows an **Agent Teams** toggle in the session settings. Switching it while the session is idle writes the session's native `team/mode` selection, and the toggle follows `team/mode` events from any source. Profiles without the service hide the toggle and omit `teamMode` when opening a new session; stored team-mode choices are ignored there, and a direct `session.configure` team-mode request is rejected by the bridge.
 
-Under **Settings → Plugins → Agent Teams**, **Enable Agent Teams for new sessions** turns Agent Teams on by default for new Paseo sessions; turning it off disables that default for new sessions. Until you change and save this switch, the DSH profile's own `agent-team` default (`defaultEnabled` in the profile patch) applies. Resumed sessions keep their persisted native selection, and each running session can still toggle Agent Teams individually.
+In the plugin settings page under **Agent Teams**, **Agent Teams for new sessions** offers three choices: **Follow DSH profile default** keeps the active profile's own `agent-team` default (`defaultEnabled` in the profile patch), **Enabled** turns Agent Teams on for new Paseo sessions, and **Disabled** turns it off. Press **Save settings** in the same section to apply the choice. The setting stays unset until you save a choice. Resumed sessions keep their persisted native selection, and each open session can still toggle Agent Teams individually while idle.
 
 ### Subagent models
 

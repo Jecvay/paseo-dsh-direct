@@ -57,7 +57,7 @@ paseo plugin update paseo-dsh-direct --yes     # 安装可用的版本
 | **流式输出与思考** | 回复和思考过程按增量流畅输出，不会被切成一段一段；多子代理并发流会自动合并限流，避免 WebSocket / Relay 抖动或卡顿。 |
 | **工具、计划与图片** | 工具审批卡、用户问答卡、完整 Markdown 计划审批卡（`Approve` / `Keep planning`）、图片与文件输入，以及工具返回图片（如 `read_image`）的内联渲染。 |
 | **原生子代理（Subagents）** | DSH 子代理直接映射到 Paseo 的子会话轨道、侧边面板与父级启动卡片，并支持在设置页按模型筛选子代理可用列表。 |
-| **智能体团队（Agent Teams）** | DSH 原生 Agent Teams 模式可在 Paseo 会话设置中逐会话开关，也可在插件设置中为新会话默认开启；profile 未挂载 Agent Teams 服务时不显示开关。 |
+| **智能体团队（Agent Teams）** | DSH 原生 Agent Teams 模式可在 Paseo 会话设置中为已打开的会话开关（会话空闲时），也可在插件设置中决定新会话沿用 DSH profile 默认值、开启或关闭；profile 未挂载 Agent Teams 服务时不显示会话开关。 |
 | **会话与运行时管理** | 导入并恢复本机已有 DSH 会话且保留原生会话 ID。支持空闲安全回收，确认无待处理代理、后台任务、目标、收件箱或提醒时才释放进程。 |
 | **命令与 MCP** | DSH 斜杠命令（`/compact`、`/plan`、`/goal` 等）与用户技能直接进入 Paseo 的 `/` 菜单；Paseo 的 stdio 与 streamable HTTP MCP 服务器自动挂载进 DSH。 |
 | **用量与指标** | 实时 token 与上下文占用表（压缩后立即回落），并提供目标、计划模式、权限与压缩时间线卡片。Paseo 0.17.2+ 在单轮完成后展示模型、耗时、token 与缓存命中率，会话详情展示累计轮次与总量。 |
@@ -68,7 +68,7 @@ paseo plugin update paseo-dsh-direct --yes     # 安装可用的版本
 
 默认 DSH profile 是 `paseo-dsh-direct`。全新安装会基于 DSH 官方 `web` 模板创建它（位于 `~/.dsh/profiles/paseo-dsh-direct`，设置了 `$DSH_HOME` 时在其下），不修改 Paseo 或 DSH 核心。早先版本创建的 `paseo` profile 仍是 web 模板组成、且没有已知其他适配器的 bridge 时继续沿用，升级不会搬动或复制你的配置；不符合这条规则的旧 profile 保持原样，插件改用 `paseo-dsh-direct`，并在 stderr 说明一次。模型路由、默认模型与权限预设写在生效 profile 的 `cordis.patch.yml` 中；要改用新名字的步骤见[运行配置](docs/plugin-guide.md#运行配置)。profile 之间不共享 provider：要复用 DSH Desktop 的 `desktop` profile 或其它 profile 里配置的第三方模型，把其中的 `llm-pi-ai` 与 `agent-default-model` 条目合并进生效 profile，详见[复用其它 profile 的第三方模型](docs/plugin-guide.md#复用其它-profile-的第三方模型)。插件不能直接启动 `desktop` profile。
 
-在 Paseo 的 **Settings → Plugins** 中打开插件行上的设置按钮即可调整运行配置（连接设置对新启动的桥接生效）：
+在 Paseo 的 **Settings → Plugins** 中打开插件行上的设置按钮即可调整运行配置（连接设置对新启动的桥接生效，Agent Teams 默认值对新会话生效）：
 
 | 设置项 | 作用 |
 |---|---|
@@ -76,7 +76,7 @@ paseo plugin update paseo-dsh-direct --yes     # 安装可用的版本
 | **Profile** | 指定使用的 DSH profile（默认 `paseo-dsh-direct`；早先版本创建的合格 `paseo` profile 继续沿用）；设置 `PASEO_DSH_DIRECT_PROFILE` 时优先，旧名 `PASEO_DSH_PROFILE` 仍然可用、仅在新名未设置时生效。显式指定的 profile 不会自动创建。 |
 | **在 Provider 名称中显示插件作者** | 默认关闭。开启后，当前宿主的 Provider 列表和会话切换提示显示 `DeepSeek Harness (Jecvay)`。 |
 | **Startup timeout** | 启动 `dsh` 后等待桥接就绪信号的秒数（`1`–`600`，默认 `15`）。冷启动较慢时可设 `120`–`300`，但 Paseo 自身的首次连接时限仍可能先生效。等待范围与宿主时限详见[服务端架构](docs/server-architecture.md#桥接就绪等待与宿主时限)。 |
-| **Agent Teams** | 在「Agent Teams」区域设置「为新会话启用智能体团队」。开启后新 Paseo 会话默认启用 DSH Agent Teams；关闭则对新会话禁用；更改并保存此开关前沿用 DSH profile 的 `agent-team` 默认值。运行中的会话可在会话设置中单独切换。 |
+| **Agent Teams** | 在「Agent Teams」区域设置「新会话的智能体团队」：可选择沿用 DSH profile 的 `agent-team` 默认值、开启或关闭。点击同一区域的「保存设置」后对新会话生效。已打开的会话可在空闲时于会话设置中单独切换。 |
 | **Subagents** | 通过 **Edit models** 按模型名或提供方搜索并勾选子代理可用模型。profile 未显式配置子代理模型时，首次初始化默认全选，后续新增模型需手动勾选，详见[客户端架构](docs/client-architecture.md#设置页)。 |
 
 **`dsh` 查找顺序：** `PASEO_DSH_EXECUTABLE` → 设置页（`Executable`）→ Paseo 配置 `agents.providers.dsh-pi.command` → `PATH` 中的 `dsh`（Windows 无 `PATH` 命中时自动回退至 DSH Desktop 内置 `dsh`）。
