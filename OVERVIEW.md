@@ -5,7 +5,7 @@ Runs DeepSeek Harness (`dsh`) as a native Paseo agent provider. Paseo clients (d
 ## Requirements
 
 - Paseo 0.16.0 or newer.
-- DeepSeek Harness `dsh` on the 0.3 line, installed and configured on the machine that runs the Paseo daemon (model API key and settings are read by `dsh` from its own configuration). On Windows, a DSH Desktop installation is detected automatically when `dsh` is not on `PATH`.
+- DeepSeek Harness `dsh` on the 0.4 line, installed and configured on the machine that runs the Paseo daemon (model API key and settings are read by `dsh` from its own configuration). On Windows, a DSH Desktop installation is detected automatically when `dsh` is not on `PATH`.
 
 ## Features
 

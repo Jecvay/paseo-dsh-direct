@@ -33,12 +33,12 @@ test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_
   assert.ok(serverDir && path.isAbsolute(serverDir), "PASEO_HOST_SERVER must name a preinstalled @getpaseo/server package");
   const pkg = JSON.parse(await readFile(path.join(serverDir, "package.json"), "utf8"));
   assert.equal(pkg.name, "@getpaseo/server");
-  assert.ok(["0.16.0", "0.21.2"].includes(pkg.version), "requires Paseo 0.16.0 or 0.21.2");
+  assert.ok(["0.16.0", "0.21.2", "0.22.4"].includes(pkg.version), "requires Paseo 0.16.0, 0.21.2 or 0.22.4");
   const resolve = createRequire(path.join(serverDir, "package.json"));
   const load = (specifier: string) => import(pathToFileURL(resolve.resolve(specifier)).href);
   const executable = process.env.PASEO_DSH_EXECUTABLE || "dsh";
   const { stdout: version } = await execute(executable, ["--version"]);
-  assert.match(version.trim(), /^0\.3\./);
+  assert.match(version.trim(), /^0\.4\./);
   t.diagnostic(`DSH ${version.trim()}, Paseo ${pkg.version}`);
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "paseo-host-e2e-")));
   const oldEnv = { ...process.env };

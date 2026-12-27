@@ -4,15 +4,15 @@ English | [中文](README.zh.md)
 
 Native [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) provider for [Paseo](https://github.com/getpaseo/paseo) — drive a local `dsh` agent across Paseo Desktop, Web, iOS, and Android with streamed thinking, native plan approvals, subagents, tool images, and live metrics.
 
-`Paseo >= 0.16.0` · `dsh 0.3.x` · `npm:paseo-dsh-direct` · [MIT License](LICENSE)
+`Paseo >= 0.16.0` · `dsh 0.4.x` · `npm:paseo-dsh-direct` · [MIT License](LICENSE)
 
 ![DeepSeek Harness Direct in Paseo: native plan approval, model and permission controls, turn and session metrics, and the subagent model picker](assets/readme/showcase.png)
 
 ## Install
 
-Install `dsh` (`0.3.x`) on the machine running the Paseo daemon (macOS, Linux, or Windows). On Windows, a DSH Desktop installation is detected automatically when `dsh` is not on `PATH`.
+Install `dsh` (`0.4.x`) on the machine running the Paseo daemon (macOS, Linux, or Windows). On Windows, a DSH Desktop installation is detected automatically when `dsh` is not on `PATH`.
 
-For the npm CLI, install `npm install -g @deepseek-ai/dsh@0.3.0-rc.5` using Node `^24.22.3 || >=26.13.1`.
+For the npm CLI, install `npm install -g @deepseek-ai/dsh@0.4.0-rc.1` using Node `^24.22.3 || >=26.13.1`. Staying on dsh 0.3.x? Pin the plugin to `npm:paseo-dsh-direct@0.3.3`.
 
 In Paseo, open **Settings → Plugins → Install Plugin** and paste one of the sources below:
 
@@ -65,7 +65,7 @@ Most `dsh` integrations go through ACP, a generic protocol that every agent can 
 
 Start a new conversation and pick **DeepSeek Harness** (`dsh-pi`). Existing local DSH sessions appear under **Import session** and keep their native history.
 
-The default DSH profile is `paseo-dsh-direct`. A fresh install creates it from DSH's official `web` template at `~/.dsh/profiles/paseo-dsh-direct` (or under `$DSH_HOME` when set), without modifying Paseo or DSH core. The plugin only creates the profile where its directory is missing or empty; a non-empty directory without a manifest is reported, never replaced. An installation that already has the earlier `paseo` profile keeps using it while that profile still has the `web` template's bundles and no known other adapter's bridge, so upgrading does not move or copy your settings. Configure model routes, default model, and permission presets in the active profile's `cordis.patch.yml`; to move an earlier `paseo` profile to the new name, follow the [upgrade steps](docs/en/installation.md#start-a-conversation).
+The default DSH profile is `paseo-dsh-direct`. A fresh install creates it from DSH's official `web` template at `~/.dsh/profiles/paseo-dsh-direct` (or under `$DSH_HOME` when set), without modifying Paseo or DSH core. The plugin only creates the profile where its directory is missing or empty; a non-empty directory without a manifest is reported, never replaced. An installation that already has the earlier `paseo` profile keeps using it while that profile still has the `web` template's bundles and no known other adapter's bridge, so upgrading does not move or copy your settings. Configure model routes, default model, and permission presets in the active profile's `cordis.patch.yml`; to move an earlier `paseo` profile to the new name, follow the [upgrade steps](docs/en/installation.md#start-a-conversation). Profiles do not share providers: to reuse third-party models configured in DSH Desktop's `desktop` profile or another profile, merge its `llm-pi-ai` and `agent-default-model` entries into the active profile; see [sharing model providers](docs/en/installation.md#share-model-providers-with-other-dsh-profiles). The plugin cannot launch the `desktop` profile itself.
 
 Adjust plugin settings in Paseo under **Settings → Plugins** (open the settings button on the plugin's row; connection settings apply to newly started bridges):
 
@@ -83,7 +83,7 @@ Adjust plugin settings in Paseo under **Settings → Plugins** (open the setting
 
 ## Versioning & Compatibility
 
-- The plugin's `major.minor` tracks the DSH line it supports (`0.3.x` ↔ `dsh 0.3.*`); `patch` is the plugin's own release counter.
+- The plugin's `major.minor` tracks the DSH line it supports (`0.4.x` ↔ `dsh 0.4.*`); `patch` is the plugin's own release counter.
 - Minimum Paseo version is `0.16.0`. Newer host features (provider turn/session metrics on `0.17.2+`) activate automatically via capability negotiation and degrade cleanly on older hosts.
 
 See [compatibility](docs/en/compatibility.md) for the full version policy and tested Paseo / DSH combinations.

@@ -2585,7 +2585,7 @@ describe("dsh catalog cache key", () => {
     const seen: unknown[] = [];
     const provider = createDshProvider({
       configured: (launch) => { seen.push(launch); return {}; },
-      detectDshVersion: async () => "0.3.0",
+      detectDshVersion: async () => "0.4.0",
       createBridge: async () => { throw new Error("discovery must not create a bridge"); },
     });
     const launch = { command: "dsh", args: [], env: { DSH_HOME: "/launch-home" } };

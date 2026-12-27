@@ -40,7 +40,7 @@ function assertReview(request: any, plan: string) {
   ]);
 }
 
-test("real Paseo and DSH 0.3 plan review: approve, revise, interrupt, replay", {
+test("real Paseo and DSH 0.4 plan review: approve, revise, interrupt, replay", {
   skip: !enabled ? "set PASEO_PLAN_REVIEW_E2E=1 and PASEO_PLAN_REVIEW_SERVER to run"
     : process.platform !== "linux" ? "Linux /proc cleanup required" : false,
   timeout: 180_000,
@@ -49,7 +49,7 @@ test("real Paseo and DSH 0.3 plan review: approve, revise, interrupt, replay", {
   assert.ok(serverDir && path.isAbsolute(serverDir), "PASEO_PLAN_REVIEW_SERVER must name a preinstalled @getpaseo/server package directory");
   const pkg = JSON.parse(await readFile(path.join(serverDir, "package.json"), "utf8"));
   assert.equal(pkg.name, "@getpaseo/server");
-  assert.ok(["0.16.0", "0.21.2"].includes(pkg.version), "requires Paseo 0.16.0 or 0.21.2");
+  assert.ok(["0.16.0", "0.21.2", "0.22.4"].includes(pkg.version), "requires Paseo 0.16.0, 0.21.2 or 0.22.4");
   const resolve = createRequire(path.join(serverDir, "package.json"));
   const load = (specifier: string) => import(pathToFileURL(resolve.resolve(specifier)).href);
   const executable = process.env.PASEO_DSH_EXECUTABLE || "dsh";
@@ -79,7 +79,7 @@ test("real Paseo and DSH 0.3 plan review: approve, revise, interrupt, replay", {
       PASEO_HOST_FIXTURE_KEY: "synthetic-loopback-only",
     });
     const { stdout: version } = await execute(executable, ["--version"], { cwd });
-    assert.match(version.trim(), /^0\.3\./, "requires DSH 0.3.x");
+    assert.match(version.trim(), /^0\.4\./, "requires DSH 0.4.x");
     t.diagnostic(`DSH ${version.trim()}; Paseo ${pkg.version}; isolated HOME and loopback model`);
     fixture = await createFixture();
     await writeFixtureProfile(profile, fixture.url);

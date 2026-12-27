@@ -124,7 +124,7 @@ export interface HostJobOutputRead {
 }
 export type HostJobEvent =
   | {
-      readonly type: "registered" | "progress" | "stopping" | "removed";
+      readonly type: "registered" | "progress" | "stopping" | "detached" | "removed";
       readonly job: HostJobView;
     }
   | {

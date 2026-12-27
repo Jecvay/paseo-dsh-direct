@@ -177,6 +177,17 @@ export async function ensureDshProfile(options: {
   signal?: AbortSignal;
 }): Promise<void> {
   options.signal?.throwIfAborted();
+  if (options.profile.trim().toLowerCase() === "desktop") {
+    const target = await resolveDefaultProfile(options.env);
+    throw new Error(
+      `DSH reserves the "desktop" profile for DSH Desktop, so this plugin cannot launch it. ` +
+        `Copy the model provider entries you need (for example "llm-pi-ai" and "agent-default-model") from DSH Desktop's ` +
+        `desktop profile (usually "${dshProfilePath(options.env, "desktop")}/cordis.patch.yml") into the active plugin profile's ` +
+        `cordis.patch.yml ("${dshProfilePath(options.env, target)}/cordis.patch.yml"), or leave the Profile setting blank ` +
+        `and unset ${PROFILE_ENV} / ${LEGACY_PROFILE_ENV} to use the plugin's own profile. Restart the daemon after changing ` +
+        `environment variables. See the installation guide's section on sharing model providers with other DSH profiles.`,
+    );
+  }
   const directory = dshProfilePath(options.env, options.profile);
   const exists = await isProfileDirectory(directory);
   options.signal?.throwIfAborted();
@@ -366,9 +377,10 @@ export async function assertSurfaceRowsPresent(options: {
   options.signal?.throwIfAborted();
   throw new Error(
     `DSH ${version} profile "${options.profile}" has no ${missing.map((row) => `"${row}"`).join(", ")} row. ` +
-      `The plugin disables ${DISABLED_SURFACE_ROWS.join(", ")} to keep the web surface from running beside the bridge, ` +
-      `so this dsh does not match the plugin. Install the dsh line this plugin release supports, ` +
-      `or recreate the profile from the web template.`,
+      `This plugin needs a profile created from the DSH web template (the default profile is "${DEFAULT_PROFILE}") ` +
+      `because it disables ${DISABLED_SURFACE_ROWS.join(", ")} to keep the web surface from running beside the bridge. ` +
+      `Install the dsh line this plugin release supports, or choose a web-template profile (leave Profile blank to use the default). ` +
+      `If the model providers you need are configured in another profile, merge those entries into the web-template profile's cordis.patch.yml.`,
   );
 }
 

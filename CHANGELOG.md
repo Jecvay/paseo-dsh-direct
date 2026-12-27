@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Support dsh 0.4.x, including the current dsh 0.4.0-rc.1 release. Plugin 0.4.x matches every dsh 0.4.x and ignores the `-rc.N` suffix. Users staying on dsh 0.3.x can pin `npm:paseo-dsh-direct@0.3.3`.
+- Reuse third-party models from DSH Desktop or another DSH profile: profiles keep separate model routes, so the plugin's `paseo-dsh-direct` profile does not read them automatically. Merge the `llm-pi-ai` and `agent-default-model` entries from DSH Desktop's `desktop` profile (`$DSH_HOME/profiles/desktop/cordis.patch.yml`, default `~/.dsh`; or another profile) into the active profile's `cordis.patch.yml`, or point the Profile setting at another web-template profile. Credentials saved in `$DSH_HOME/.credentials.yaml` work across profiles in the same DSH home. The plugin cannot launch DSH Desktop's reserved `desktop` profile and now explains how to move its providers; profiles without the web template, such as `acp`, get the same guidance.
+- No Paseo minimum change (`>=0.16.0`). Update the plugin to 0.4.0 and reload it; running sessions keep their existing `dsh`.
+
 ## 0.3.3
 
 - Validate the 0.3 line against dsh 0.3.0-rc.5 and point the install instructions at it. dsh numbers its releases with an `-rc.N` suffix and tags `0.3.0-rc.5` as `latest` on npm, so `0.3.0-rc.5` is the current 0.3 release, not a preview.

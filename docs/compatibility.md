@@ -2,15 +2,15 @@
 
 ## 版本号规则
 
-插件 0.3.x 支持 dsh 0.3.x，要求 Paseo 0.16.0 及以上。插件的 patch 独立计数，dsh 只按主次版本匹配，发布号里的 `-rc.N` 后缀（如 `0.3.0-rc.5`）不参与匹配。插件在启动时探测可执行文件的版本，版本线不同或读取失败时在诊断和时间线里提示。桥接握手会检查 profile 的必需服务。
+插件 0.4.x 支持 dsh 0.4.x，要求 Paseo 0.16.0 及以上。插件的 patch 独立计数，dsh 只按主次版本匹配，发布号里的 `-rc.N` 后缀（如 `0.4.0-rc.1`）不参与匹配。插件在启动时探测可执行文件的版本，版本线不同或读取失败时在诊断和时间线里提示。桥接握手会检查 profile 的必需服务。
 
 ## npm 发布与 dist-tag
 
-当前发行线使用 npm 的 `latest`。继续使用 dsh 0.2.x 时可固定安装 `npm:paseo-dsh-direct@0.2.31`。发行流程见 [AGENTS.md](../AGENTS.md)。
+当前发行线使用 npm 的 `latest`。继续使用 dsh 0.3.x 时可固定安装 `npm:paseo-dsh-direct@0.3.3`；使用 dsh 0.2.x 时可固定安装 `npm:paseo-dsh-direct@0.2.31`。发行流程见 [AGENTS.md](../AGENTS.md)。
 
 ## Alpha 运行组合
 
-Linux Daemon 已验证 dsh `0.3.0-rc.5` 搭配 Paseo `0.16.0` 和 `0.21.2`。用 npm 安装该 dsh 版本时，Node 须满足 `^24.22.3 || >=26.13.1`。两组测试均使用隔离的 home 和本地脚本模型，覆盖 MCP 工具注入、Jobs 实时输出与停止、空闲回收与恢复、计划审批与中断。0.3 线的桌面及手机界面尚未实测。执行方式见[开发与验证](plugin-guide.md)。
+Linux Daemon 已验证 dsh `0.4.0-rc.1` 搭配 Paseo `0.16.0`、`0.21.2` 和 `0.22.4`。用 npm 安装该 dsh 版本时，Node 须满足 `^24.22.3 || >=26.13.1`。测试使用隔离的 home 和本地脚本模型，覆盖 MCP 工具注入、Jobs 实时输出与停止、空闲回收与恢复、计划审批与中断。0.4 线的桌面及手机界面尚未实测；Desktop profile 的目录布局与合并步骤依据 DSH 0.4 文档和源码，尚未在真实 Desktop 安装上验证。执行方式见[开发与验证](plugin-guide.md)。
 
 ## 宿主契约
 
@@ -20,7 +20,7 @@ Linux Daemon 已验证 dsh `0.3.0-rc.5` 搭配 Paseo `0.16.0` 和 `0.21.2`。用
 
 插件握手使用自己的 `protocolVersion: 1`。DSH 的内部服务契约由当前验证版本确定；缺少所需服务或方法、无法加载 profile、会话被占用时，操作应报告错误。
 
-模型、provider 路由和 preset id 从实际 profile 查询，不把示例名称写死为所有用户通用的模型列表。复用 DSH 的凭证存储和配置；环境变量由宿主传入，不复制进插件源码。
+模型、provider 路由和 preset id 从实际 profile 查询，不把示例名称写死为所有用户通用的模型列表。DSH 各 profile 的模型配置互相隔离，复用 DSH Desktop 或其它 profile 的第三方模型需要按[运行配置](plugin-guide.md#复用其它-profile-的第三方模型)合并配置或指定 profile。复用 DSH 的共享凭证存储与当前 profile 的配置；环境变量由宿主传入，不复制进插件源码。
 
 DSH 的界面扩展不会自动变成 Paseo 界面，具体范围见 [客户端呈现](client-architecture.md)。
 

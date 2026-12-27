@@ -2,7 +2,7 @@
 
 ## 开发环境
 
-使用 npm、Paseo 0.16.0 及以上，以及已安装的 dsh 0.3.x。dsh 0.3.0-rc.5 的 npm 版本要求 Node 满足 `^24.22.3 || >=26.13.1`。具体实测版本与边界见 [兼容性说明](compatibility.md)。
+使用 npm、Paseo 0.16.0 及以上，以及已安装的 dsh 0.4.x。dsh 0.4.0-rc.1 的 npm 版本要求 Node 满足 `^24.22.3 || >=26.13.1`。具体实测版本与边界见 [兼容性说明](compatibility.md)。
 
 ```bash
 npm ci
@@ -96,7 +96,7 @@ git ls-remote --tags origin refs/tags/vX.Y.Z
 | 环境变量 | 用途 |
 |---|---|
 | `PASEO_DSH_EXECUTABLE` | DSH 可执行文件路径；设置后优先于设置页和下面的 Paseo 配置 |
-| `PASEO_DSH_DIRECT_PROFILE` | 改用另一个已存在的 profile，默认 `paseo-dsh-direct`（早先的 `paseo` 存在时沿用）；优先于设置页；指定的 profile 缺失时直接报错，不自动创建 |
+| `PASEO_DSH_DIRECT_PROFILE` | 改用另一个已存在的 web 模板 profile，默认 `paseo-dsh-direct`（早先的 `paseo` 存在时沿用）；优先于设置页；指定的 profile 缺失时直接报错，不自动创建；不能使用 `desktop` 或非 web 模板 |
 | `PASEO_DSH_PROFILE` | 早先版本的 profile 变量名，仍然生效；与 `PASEO_DSH_DIRECT_PROFILE` 同时设置时以后者为准 |
 
 早先版本把 profile 建在 `$DSH_HOME/profiles/paseo`（默认 `~/.dsh`）。若该目录仍是 web 模板组成、且没有装 `dsh-paseo-bridge` 或 `@deepseek-ai/dsh-paseo` 这两个已知的其他 Paseo-to-DSH 适配器 bridge bundle，升级后插件继续使用它，不需要迁移；manifest 读不出或组成属于已知其他适配器时插件改用新默认名，并向 stderr 说明。要让本插件改用独立名字：
@@ -106,6 +106,18 @@ git ls-remote --tags origin refs/tags/vX.Y.Z
 3. 旧 profile 里用 `dsh plugin --profile paseo add` 装过额外插件时，改用 `dsh plugin --profile paseo-dsh-direct add` 装进新 profile。
 
 旧目录保留可回滚；确认新 profile 正常后再自行删除。
+
+### 复用其它 profile 的第三方模型
+
+DSH 的模型路由与 provider 写在各 profile 自己的 `cordis.patch.yml`，profile 之间不会互相继承。插件只读取它启动的 profile，通常是 `paseo-dsh-direct`（或符合条件、继续沿用的旧 `paseo`）。DSH Desktop 的 provider 保存在它保留的 `desktop` profile，通常位于 `~/.dsh/profiles/desktop/cordis.patch.yml`（设置了 `DSH_HOME` 时在其下；Windows 默认主目录是 `%USERPROFILE%\.dsh`）。若从未运行过 Desktop，该文件可能不存在，可以直接在生效 profile 里配置 provider，或从其它已有 profile 合并。
+
+要让 Paseo 使用已有模型配置：
+
+1. 先确认 Paseo daemon 实际使用的 DSH home（其环境里的 `$DSH_HOME`，未设置时为 `~/.dsh`）以及当前生效的 profile：默认是 `paseo-dsh-direct`，沿用旧 `paseo` 时是 `paseo`，也可能是设置页 `Profile` 或 `PASEO_DSH_DIRECT_PROFILE` 指定的 profile。若该 profile 还不存在，先让插件创建一次（打开模型列表），或运行 `dsh --profile <profile> --from-default-profile web --dump-config`。然后把需要的条目（通常是 `llm-pi-ai` 的 provider 配置和 `agent-default-model`）从 Desktop 或其它 profile 合并进生效 profile 的 `cordis.patch.yml`，保留目标文件里已有的条目。不要整份覆盖目标文件，不要复制 profile 目录或 `package.json`，也不要复制 desktop/UI/CUA 专用行。同名 patch 条目会整体替换该行 `config`；目标文件已有 `llm-pi-ai` 时，把所有需要的 provider 合并进同一个 `providers` 映射。
+2. 在 DSH 模型设置页保存过的密钥位于同一 DSH home 下的 `.credentials.yaml`，该 home 中的 profile 可直接使用，不必再导出环境变量。如果 Desktop 与 Paseo daemon 使用不同的 DSH home，这个文件不共享：需要在 daemon 的 home 里也保存密钥，或让两边使用同一个 home。未存入该文件的 `apiKeyEnv` 引用会回退到环境变量（或 DSH home 下的 `.env`），须保证 Paseo daemon 环境可见。DSH 0.4 不再提供部分旧的内置模型，旧配置若报模型错误需要删除失效条目。
+3. 直接编辑当前 profile 可能被 DSH 热加载，运行中的会话也会受影响，建议空闲时修改。插件设置、环境变量和 Paseo provider 配置的改动作用于新桥接；改环境变量或 Paseo 配置后需重启 Daemon。用 Paseo 模型列表或 `paseo provider models dsh-pi` 确认。源 profile 里安装过的额外 DSH 插件，需要用 `dsh plugin --profile <profile> add` 装进生效 profile。
+
+也可以不复制，改在插件设置页的 `Profile` 或 `PASEO_DSH_DIRECT_PROFILE` 中选择另一个已有的 web 模板 profile。不能选择 `desktop`：dsh 把这个名字保留给 DSH Desktop，CLI 拒绝启动；`acp`、`headless` 等非 web 模板 profile 缺少插件需要禁用的界面行，会被拒绝并给出说明；也不要指向其他 Paseo-to-DSH 适配器的 profile。
 
 Provider 注册了 `command: ["dsh"]`，也可以在 Paseo 配置里覆盖，不必设环境变量：
 
@@ -121,7 +133,7 @@ Paseo 提供的会话环境变量传入该会话的 DSH 子进程。已有历史
 
 `npm run smoke:bridge` 构建桥接并验证真实 profile 的目录、历史读取和关闭，不调用模型；默认 profile 不存在时会先创建它，未配置子代理模型时会执行首次全选初始化。`npm run smoke:bridge -- --prompt` 额外创建测试会话、调用模型并恢复历史，会产生模型用量。
 
-Daemon 集成 E2E 在 Linux 上使用 Paseo 0.16.0 或 0.21.2 和真实的 dsh 0.3。`PASEO_HOST_SERVER` 指向已安装的 `@getpaseo/server` 包目录；测试不下载依赖。先执行 `npm run build`，再运行：
+Daemon 集成 E2E 在 Linux 上使用 Paseo 0.16.0、0.21.2 或 0.22.4 和真实的 dsh 0.4。`PASEO_HOST_SERVER` 指向已安装的 `@getpaseo/server` 包目录；测试不下载依赖。先执行 `npm run build`，再运行：
 
 ```bash
 PASEO_HOST_E2E=1 PASEO_HOST_SERVER=/abs/preinstalled/@getpaseo/server PASEO_DSH_EXECUTABLE=/abs/preinstalled/dsh npx --no-install tsx --test scripts/paseo-host.e2e.test.ts
@@ -129,7 +141,7 @@ PASEO_HOST_E2E=1 PASEO_HOST_SERVER=/abs/preinstalled/@getpaseo/server PASEO_DSH_
 
 测试使用临时 Paseo 与 DSH home，以及仅监听 loopback 的脚本模型服务，不请求远端模型。具体断言以 `scripts/paseo-host.e2e.test.ts` 为准，实测范围记录在 [兼容性说明](compatibility.md)。未设置 `PASEO_HOST_E2E=1` 时跳过该测试；单元测试通过不代表这项集成验证已完成。
 
-计划审核的隔离集成测试使用预先安装的 Paseo 0.16.0 或 0.21.2，搭配 dsh 0.3.x，覆盖完整正文、批准后退出计划模式、继续规划后重提、中断及历史恢复。仅 Linux 运行，不调用远端模型，不修改当前 daemon 或用户 profile。先构建，再将以下路径替换为实际安装位置；dsh 使用真实可执行文件，不使用依赖用户 home 配置的版本管理器 shim：
+计划审核的隔离集成测试使用预先安装的 Paseo 0.16.0、0.21.2 或 0.22.4，搭配 dsh 0.4.x，覆盖完整正文、批准后退出计划模式、继续规划后重提、中断及历史恢复。仅 Linux 运行，不调用远端模型，不修改当前 daemon 或用户 profile。先构建，再将以下路径替换为实际安装位置；dsh 使用真实可执行文件，不使用依赖用户 home 配置的版本管理器 shim：
 
 ```bash
 PASEO_PLAN_REVIEW_E2E=1 PASEO_PLAN_REVIEW_SERVER=/abs/preinstalled/@getpaseo/server PASEO_DSH_EXECUTABLE=/abs/preinstalled/dsh npx --no-install tsx --test scripts/plan-review.e2e.test.ts
@@ -147,4 +159,4 @@ DSH 会话写锁由原生运行时拥有。不要删除 `.lock` 文件来强行�
 
 - [Paseo Provider 开发指南](https://paseo.sh/docs/plugins/providers)
 - [Paseo Direct Provider 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/provider-direct)
-- [DSH 0.3.0-rc.5 源码](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5)
+- [DSH 0.4.0-rc.1 源码](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-rc.1)

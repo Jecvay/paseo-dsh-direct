@@ -63,7 +63,7 @@ npm run verify:docs
 3. 合并即发布：CI 发 npm 包并推送 tag `vX.Y.Z`，不需要人推 tag。在 Actions 的 Publish 运行里确认成功，再在 npm 上看到新版本。
 4. 已安装的用户从 Paseo 里更新插件。
 
-**分支策略**：`main` 跟随当前最新 dsh 线开发（现为 0.3 线）。dsh 0.1 不再维护。
+**分支策略**：`main` 跟随当前最新 dsh 线开发（现为 0.4 线）。dsh 0.1 不再维护。
 
 **最低版本**：Paseo（`paseo-plugin.json` 的 `requirements.paseo`，现为 `>=0.16.0`）与 dsh 的下限只在真不兼容时提高：插件离不开的能力旧版本没有，或核心展示（如名字与图标）在旧版本上装不上，并先拿出旧版本不可用的证据。新用到的 Paseo 或 dsh 能力在旧版本上要能降级，不为锦上添花提高下限（理由见 [决策记录](.agents/notes/implemented/process/2026-10-11-raise-version-floors-only-on-real-incompatibility.md)）。
 

@@ -6,7 +6,7 @@
 
 运行链路为 Paseo Daemon → 插件服务端 → DSH 子进程 → 默认的 `paseo-dsh-direct` profile。插件不修改 Paseo 或 DSH 核心。
 
-默认 profile 是 `paseo-dsh-direct`，由 DSH 官方 `web` 模板生成：bundle 为 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`，后者自带 `standard`、`ptc`、`minimal`、`cordis` 四个 agent preset。启动前 `server/bridge-client.ts` 检查 `$DSH_HOME/profiles/<profile>`（`$DSH_HOME` 为空或未设置时是 `~/.dsh`，解析方式与 DSH 相同）；只有目录里存在 `package.json` 才算已有 profile。未显式指定 profile 时，`server/default-profile.ts` 决定生效默认值：`profiles/paseo-dsh-direct` 已存在就用它；否则若早先版本创建的 `profiles/paseo` 仍是 web 模板组成（`package.json` 的 `dsh.profile.bundles` 含上述两个 bundle，且不含插件已知的 `dsh-paseo-bridge`、`@deepseek-ai/dsh-paseo` 两个其他适配器 bridge bundle），继续用 `paseo`，升级用户无需迁移；manifest 不可读或组成属于已知其他适配器时不沿用，并向 stderr 写一行说明。两者都没有时用 `paseo-dsh-direct`，并在目标目录缺失或为空时执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它（60 秒超时，输出丢弃）。这条命令会替换目标目录，所以目录非空但没有 `package.json` 时报错保留，不自动执行。`PASEO_DSH_DIRECT_PROFILE`（旧名 `PASEO_DSH_PROFILE` 仍生效）或设置页指定的 profile 缺失时直接报错并给出创建命令，不自动创建。模型路由、默认模型和权限预设属于用户层 `cordis.patch.yml`，插件不改这些字段。
+默认 profile 是 `paseo-dsh-direct`，由 DSH 官方 `web` 模板生成：bundle 为 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`，后者自带 `standard`、`ptc`、`minimal`、`cordis` 四个 agent preset。启动前 `server/bridge-client.ts` 检查 `$DSH_HOME/profiles/<profile>`（`$DSH_HOME` 为空或未设置时是 `~/.dsh`，解析方式与 DSH 相同）；只有目录里存在 `package.json` 才算已有 profile。未显式指定 profile 时，`server/default-profile.ts` 决定生效默认值：`profiles/paseo-dsh-direct` 已存在就用它；否则若早先版本创建的 `profiles/paseo` 仍是 web 模板组成（`package.json` 的 `dsh.profile.bundles` 含上述两个 bundle，且不含插件已知的 `dsh-paseo-bridge`、`@deepseek-ai/dsh-paseo` 两个其他适配器 bridge bundle），继续用 `paseo`，升级用户无需迁移；manifest 不可读或组成属于已知其他适配器时不沿用，并向 stderr 写一行说明。两者都没有时用 `paseo-dsh-direct`，并在目标目录缺失或为空时执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它（60 秒超时，输出丢弃）。这条命令会替换目标目录，所以目录非空但没有 `package.json` 时报错保留，不自动执行。`PASEO_DSH_DIRECT_PROFILE`（旧名 `PASEO_DSH_PROFILE` 仍生效）或设置页指定的 profile 缺失时直接报错并给出创建命令，不自动创建。模型路由、默认模型和权限预设属于用户层 `cordis.patch.yml`，插件不改这些字段。各 profile 的模型配置互相隔离；DSH Desktop 保留的 `desktop` profile 不能由插件启动，插件在启动前直接报错并提示把需要的模型配置合并进插件 profile，或改用其它 web 模板 profile。
 
 DSH 桥接以 Cordis 插件形式运行在 DSH 内部。启动时生成临时 patch，先禁用 web 模板里服务浏览器界面的五行，再加载桥接；桥接从同一临时 patch 接收 `session.open.config.mcpServers`，通过 DSH 的 `McpClientHost` 挂载，并保留每个服务器的注册句柄；不持久化的会话把 `session-persistence-jsonl` 的 `root` 覆盖到该进程的临时目录，关闭桥接时随目录删除。子代理选模设置通过下述 DSH 原生设置服务持久化，其余用户配置保持原样。
 
@@ -66,6 +66,7 @@ Paseo 的以下固定版本在 `packages/server/src/server/plugins/runtime.ts` �
 |---|---|
 | 0.16.0 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.16.0/packages/server/src/server/plugins/runtime.ts) |
 | 0.21.2 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.21.2/packages/server/src/server/plugins/runtime.ts) |
+| 0.22.4 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.22.4/packages/server/src/server/plugins/runtime.ts) |
 
 这些版本中，已连接的 `session.open` 事件路径没有同类外层计时器。目录发现经 Provider connect，子代理设置读写经普通插件 RPC；它们可能先触及宿主的 30 秒时限，不能用 600 秒设置承诺端到端等待。首次连接超过 30 秒时，宿主会在插件等待窗口结束前报 `Plugin provider connection timed out`，这条消息不点名 `Startup timeout`；更大的设置只对连接建立后的新桥接生效。RPC 超时不保证取消底层 task，子代理设置保存可能稍后提交，重试前应重新读取并核对当前状态。
 

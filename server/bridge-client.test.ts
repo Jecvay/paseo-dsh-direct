@@ -257,8 +257,13 @@ describe("profile row guard", () => {
     await run(yaml);
   });
 
-  it("names the missing row and the dsh version", async () => {
-    await assert.rejects(run(yaml.replace("id: api-remotes", "id: remotes")), /DSH 0\.2\.7.*"api-remotes"/);
+  it("names the missing row, the dsh version and the web-template requirement", async () => {
+    await assert.rejects(run(yaml.replace("id: api-remotes", "id: remotes")), (error: Error) => {
+      assert.match(error.message, /DSH 0\.2\.7.*"api-remotes"/);
+      assert.match(error.message, /web-template profile/);
+      assert.match(error.message, /merge those entries into the web-template profile's cordis\.patch\.yml/);
+      return true;
+    });
   });
 
   it("has no evidence to act on when the dump fails or is empty", async () => {
@@ -533,8 +538,8 @@ describe("assertBridgeHandshake", () => {
 
   it("lists what is missing with the dsh version", () => {
     assert.throws(
-      () => assertBridgeHandshake({ ...base, missing: ["agents.resume", "llm"] }, "0.3.0"),
-      /DSH 0\.3\.0.*agents\.resume, llm/,
+      () => assertBridgeHandshake({ ...base, missing: ["agents.resume", "llm"] }, "0.4.0"),
+      /DSH 0\.4\.0.*agents\.resume, llm/,
     );
   });
 });
@@ -629,6 +634,54 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
           providerLaunch: { command: f.executable, args: [], env: f.env },
         }),
         /not usable.*--from-default-profile web/,
+      );
+      await assert.rejects(stat(f.log));
+    } finally {
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects the reserved desktop profile before touching its directory or spawning dsh", async () => {
+    const f = await fixture();
+    try {
+      const check = async (profile: string) => {
+        await assert.rejects(
+          launchDshBridge({
+            bridgeSource: "",
+            profile,
+            executable: f.executable,
+            providerLaunch: { command: f.executable, args: [], env: f.env },
+          }),
+          (error: Error) => {
+            assert.match(error.message, /reserves the "desktop" profile for DSH Desktop/);
+            assert.ok(error.message.includes(path.join(f.home, "profiles", "desktop", "cordis.patch.yml")));
+            assert.ok(error.message.includes(path.join(f.home, "profiles", DEFAULT_PROFILE, "cordis.patch.yml")));
+            assert.match(error.message, /PASEO_DSH_DIRECT_PROFILE/);
+            assert.match(error.message, /PASEO_DSH_PROFILE/);
+            return true;
+          },
+        );
+        await assert.rejects(stat(f.log));
+        await assert.rejects(stat(path.join(f.home, "profiles", "desktop")));
+      };
+      await check("desktop");
+      await check(" Desktop ");
+      const legacy = path.join(f.home, "profiles", "paseo");
+      await mkdir(legacy, { recursive: true });
+      await writeFile(path.join(legacy, "package.json"), JSON.stringify({
+        dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+      }));
+      await assert.rejects(
+        launchDshBridge({
+          bridgeSource: "",
+          profile: "Desktop",
+          executable: f.executable,
+          providerLaunch: { command: f.executable, args: [], env: f.env },
+        }),
+        (error: Error) => {
+          assert.ok(error.message.includes(path.join(legacy, "cordis.patch.yml")));
+          return true;
+        },
       );
       await assert.rejects(stat(f.log));
     } finally {
