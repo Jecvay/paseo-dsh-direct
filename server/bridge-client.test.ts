@@ -262,6 +262,7 @@ describe("profile row guard", () => {
       assert.match(error.message, /DSH 0\.2\.7.*"api-remotes"/);
       assert.match(error.message, /web-template profile/);
       assert.match(error.message, /merge those entries into the web-template profile's cordis\.patch\.yml/);
+      assert.match(error.message, /PASEO_DSH_DIRECT_PROFILE/);
       return true;
     });
   });
@@ -644,7 +645,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   it("rejects the reserved desktop profile before touching its directory or spawning dsh", async () => {
     const f = await fixture();
     try {
-      const check = async (profile: string) => {
+      const check = async (profile: string, target: string) => {
         await assert.rejects(
           launchDshBridge({
             bridgeSource: "",
@@ -655,35 +656,29 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
           (error: Error) => {
             assert.match(error.message, /reserves the "desktop" profile for DSH Desktop/);
             assert.ok(error.message.includes(path.join(f.home, "profiles", "desktop", "cordis.patch.yml")));
-            assert.ok(error.message.includes(path.join(f.home, "profiles", DEFAULT_PROFILE, "cordis.patch.yml")));
+            assert.ok(error.message.includes(path.join(target, "cordis.patch.yml")));
             assert.match(error.message, /PASEO_DSH_DIRECT_PROFILE/);
             assert.match(error.message, /PASEO_DSH_PROFILE/);
             return true;
           },
         );
         await assert.rejects(stat(f.log));
-        await assert.rejects(stat(path.join(f.home, "profiles", "desktop")));
       };
-      await check("desktop");
-      await check(" Desktop ");
+      const defaultProfile = path.join(f.home, "profiles", DEFAULT_PROFILE);
+      await check("desktop", defaultProfile);
+      await assert.rejects(stat(path.join(f.home, "profiles", "desktop")));
+      const desktop = path.join(f.home, "profiles", "desktop");
+      await mkdir(desktop, { recursive: true });
+      await writeFile(path.join(desktop, "package.json"), "{}");
+      await check("desktop", defaultProfile);
+      await check(" Desktop ", defaultProfile);
+      assert.equal(await readFile(path.join(desktop, "package.json"), "utf8"), "{}");
       const legacy = path.join(f.home, "profiles", "paseo");
       await mkdir(legacy, { recursive: true });
       await writeFile(path.join(legacy, "package.json"), JSON.stringify({
         dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
       }));
-      await assert.rejects(
-        launchDshBridge({
-          bridgeSource: "",
-          profile: "Desktop",
-          executable: f.executable,
-          providerLaunch: { command: f.executable, args: [], env: f.env },
-        }),
-        (error: Error) => {
-          assert.ok(error.message.includes(path.join(legacy, "cordis.patch.yml")));
-          return true;
-        },
-      );
-      await assert.rejects(stat(f.log));
+      await check("Desktop", legacy);
     } finally {
       await rm(f.root, { recursive: true, force: true });
     }

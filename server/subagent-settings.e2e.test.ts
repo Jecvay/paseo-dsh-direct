@@ -45,7 +45,8 @@ test("native DSH updates delegation policy in a running session and preserves se
   const launchEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
-    if (/API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PROXY/i.test(key) || /^DSH_|^PASEO_/.test(key)) continue;
+    if (/API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|DSH_|PASEO_|^XDG_|^AWS_|^AZURE_|^GOOGLE_|^OPENAI_|^ANTHROPIC_|^DEEPSEEK_|^SSH_AUTH_SOCK$|^GPG_AGENT_INFO$|PROXY/i.test(key)) continue;
+    if (/^(home|userprofile)$/i.test(key)) continue;
     launchEnv[key] = value;
   }
   Object.assign(launchEnv, {

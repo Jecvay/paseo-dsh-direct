@@ -33,7 +33,7 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/123
    - 设置页改动对新桥接与新会话生效，修改环境变量或 Paseo provider 配置后需重启 daemon；已运行会话保持原进程。
    - 另一做法：在插件设置 `Profile` 或 `PASEO_DSH_DIRECT_PROFILE` 选择另一个已经存在的 web 模板 profile；不能用 `desktop`（dsh 保留给 Desktop，CLI 拒绝启动），`acp`/`headless` 等非 web 模板缺少插件需要的界面行；不要指向其他适配器的 profile。
    - 配置改动只作用于新会话/新目录发现，已运行会话保持原进程；验证方式为查看 Paseo 模型列表或 `paseo provider models dsh-pi`。提醒 0.4 的 pi-ai 模型目录有删除项，旧配置中已移除的模型需要按 DSH 升级指南清理。
-4. **测试与验收**：补充桌面保留 profile 预检（目录存在、缺失与大小写变体）和界面行提示文案的单测；修正 `server/subagent-settings.e2e.test.ts` 通过 `providerLaunch.env` 传入清理后的环境、隔离 `HOME` 与 `DSH_HOME` 和测试密钥（会话 `env` 会过滤插件拥有的 `DSH_HOME`，而 `providerLaunch.env` 会整体替代父进程环境，必须保留 `PATH` 等必要变量）；把 Paseo 宿主与计划审批 E2E 的 dsh 版本断言更新为 0.4，并先用 Paseo 0.22.4（以及 0.16.0/0.21.2 若本机可装）实际运行，通过才加入允许列表并写入兼容性文档；不通过则记录原因并保持原允许列表。
+4. **测试与验收**：补充桌面保留 profile 预检（目录存在与缺失、大小写和空白变体、默认与沿用旧 profile 目标路径）和界面行提示文案的单测；修正 `server/subagent-settings.e2e.test.ts` 通过 `providerLaunch.env` 传入清理后的环境、隔离 `HOME` 与 `DSH_HOME` 和测试密钥（会话 `env` 会过滤插件拥有的 `DSH_HOME`，而 `providerLaunch.env` 会整体替代父进程环境，必须保留 `PATH` 等必要变量）；把 Paseo 宿主与计划审批 E2E 的 dsh 版本断言更新为 0.4，并先用 Paseo 0.22.4（以及 0.16.0/0.21.2 若本机可装）实际运行，通过才加入允许列表并写入兼容性文档；不通过则记录原因并保持原允许列表。
 
 ### 施工顺序
 
