@@ -1,6 +1,6 @@
 {
   "name": "paseo-dsh-direct",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Connect Paseo to local DeepSeek Harness (dsh) for streaming replies, plan reviews and subagents.",
   "repository": {
     "type": "git",

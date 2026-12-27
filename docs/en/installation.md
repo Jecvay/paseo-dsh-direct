@@ -4,9 +4,9 @@
 
 - **Paseo:** `>=0.16.0` (newer host capabilities such as provider metrics on `0.17.2+` negotiate automatically).
 - **DeepSeek Harness (`dsh`):** installed on the host running the Paseo daemon, matching the plugin's `major.minor` line (`0.3.x` plugin ↔ `dsh 0.3.*`). No other DSH add-on is required.
-- **Node.js for npm-installed dsh:** `^24.22.3 || >=26.13.1` for dsh `0.3.0-rc.1`.
+- **Node.js for npm-installed dsh:** `^24.22.3 || >=26.13.1` for dsh `0.3.0-rc.5`.
 
-Install DSH with npm (`npm install -g @deepseek-ai/dsh@0.3.0-rc.1`, or in a separate directory pointed to by `PASEO_DSH_EXECUTABLE`). See [Compatibility](compatibility.md) for the full version policy, tested Paseo/DSH combinations.
+Install DSH with npm (`npm install -g @deepseek-ai/dsh@0.3.0-rc.5`, or in a separate directory pointed to by `PASEO_DSH_EXECUTABLE`). See [Compatibility](compatibility.md) for the full version policy, tested Paseo/DSH combinations.
 
 ## Install from the Settings UI
 

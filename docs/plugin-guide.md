@@ -2,7 +2,7 @@
 
 ## 开发环境
 
-使用 npm、Paseo 0.16.0 及以上，以及已安装的 dsh 0.3.x。dsh 0.3.0-rc.1 的 npm 版本要求 Node 满足 `^24.22.3 || >=26.13.1`。具体实测版本与边界见 [兼容性说明](compatibility.md)。
+使用 npm、Paseo 0.16.0 及以上，以及已安装的 dsh 0.3.x。dsh 0.3.0-rc.5 的 npm 版本要求 Node 满足 `^24.22.3 || >=26.13.1`。具体实测版本与边界见 [兼容性说明](compatibility.md)。
 
 ```bash
 npm ci
@@ -147,4 +147,4 @@ DSH 会话写锁由原生运行时拥有。不要删除 `.lock` 文件来强行�
 
 - [Paseo Provider 开发指南](https://paseo.sh/docs/plugins/providers)
 - [Paseo Direct Provider 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/provider-direct)
-- [DSH 0.3.0-rc.1 源码](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.1)
+- [DSH 0.3.0-rc.5 源码](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5)

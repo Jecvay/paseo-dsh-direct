@@ -12,7 +12,7 @@
 
 请先在运行 Paseo daemon 的机器上安装 `dsh`（`0.3.x`），支持 macOS、Linux 和 Windows。Windows 上若 `PATH` 中没有 `dsh`，插件会自动探测已安装的 DSH Desktop 内置 `dsh`。
 
-用 npm 安装时，运行 `npm install -g @deepseek-ai/dsh@0.3.0-rc.1`，Node 版本须满足 `^24.22.3 || >=26.13.1`。
+用 npm 安装时，运行 `npm install -g @deepseek-ai/dsh@0.3.0-rc.5`，Node 版本须满足 `^24.22.3 || >=26.13.1`。
 
 在 Paseo 中打开 **Settings → Plugins → Install Plugin**，粘贴任一来源：
 

@@ -12,7 +12,7 @@ Native [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh
 
 Install `dsh` (`0.3.x`) on the machine running the Paseo daemon (macOS, Linux, or Windows). On Windows, a DSH Desktop installation is detected automatically when `dsh` is not on `PATH`.
 
-For the npm CLI, install `npm install -g @deepseek-ai/dsh@0.3.0-rc.1` using Node `^24.22.3 || >=26.13.1`.
+For the npm CLI, install `npm install -g @deepseek-ai/dsh@0.3.0-rc.5` using Node `^24.22.3 || >=26.13.1`.
 
 In Paseo, open **Settings → Plugins → Install Plugin** and paste one of the sources below:
 
