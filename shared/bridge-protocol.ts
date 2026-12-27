@@ -101,6 +101,8 @@ export interface BridgeInitializeResult {
     questions: boolean;
     history: true;
     cancel: true;
+    /** The profile mounts DSH's Agent Teams service and accepts `teamMode`. */
+    teamMode?: boolean;
   };
   catalog: BridgeCatalog;
   /**
@@ -117,6 +119,8 @@ export interface SessionOpenParams {
   model?: ModelSelection;
   preset?: string;
   permissionPreset?: string;
+  /** Agent Teams selection to apply on open; omitted keeps the profile default for a new session or the persisted selection on resume. */
+  teamMode?: boolean;
   /** Appended to the DSH system prompt for this agent only. */
   systemPrompt?: string;
   /** Exact grants to compare with the originating MCP registration at execution time. */
@@ -137,6 +141,8 @@ export interface SessionOpenResult {
   model?: ModelSelection;
   preset?: string;
   permissionPreset?: string;
+  /** Current Agent Teams selection when the profile supports it. */
+  teamMode?: boolean;
   /**
    * Whole-session figures already accumulated by DSH. Absent when the profile
    * mounts no projection registry, the snapshot fails, or no figure has been
@@ -254,11 +260,13 @@ export interface BridgeMethods {
       model?: ModelSelection;
       preset?: string;
       permissionPreset?: string;
+      teamMode?: boolean;
     };
     result: {
       model?: ModelSelection;
       preset?: string;
       permissionPreset?: string;
+      teamMode?: boolean;
     };
   };
   "session.commands": {

@@ -17,6 +17,8 @@ export interface DshConfigured {
    * settings screen. Undefined means the launcher default.
    */
   startupTimeoutMs?: number;
+  /** Settings-screen default for DSH Agent Teams on new sessions; undefined follows the profile default. */
+  agentTeamsDefault?: boolean;
 }
 
 const nonBlank = (value: string | undefined): string | undefined => value?.trim() || undefined;
@@ -63,6 +65,7 @@ export function mergeDshConfigured(
     ...(executable ? { executable } : {}),
     ...(profile ? { profile } : {}),
     ...(startupTimeout.milliseconds === undefined ? {} : { startupTimeoutMs: startupTimeout.milliseconds }),
+    ...(settings?.agentTeamsDefault === undefined ? {} : { agentTeamsDefault: settings.agentTeamsDefault }),
   };
 }
 

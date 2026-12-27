@@ -1060,6 +1060,7 @@ export class BridgeService {
             questions: Boolean(this.ctx.get("userQuestions")),
             history: true,
             cancel: true,
+            teamMode: Boolean(this.agentTeams()),
           },
           catalog: await this.catalog(),
         } satisfies BridgeInitializeResult;
@@ -1128,6 +1129,13 @@ export class BridgeService {
         const entry = this.owned.get(String(agent.id))!;
         if (agent.status !== "idle")
           throw new Error("Configuration requires an idle session");
+        const teams = this.agentTeams();
+        if (params.teamMode !== undefined) {
+          if (typeof params.teamMode !== "boolean")
+            throw new Error("teamMode must be boolean");
+          if (!teams)
+            throw new Error("Agent Teams are unavailable in this profile");
+        }
         const model =
           params.model === undefined ? undefined : validateModel(params.model);
         const preset =
@@ -1145,12 +1153,15 @@ export class BridgeService {
         if (model) agent.model.select(model);
         if (permissionPreset)
           await this.setPermissionPreset(agent, permissionPreset);
+        if (typeof params.teamMode === "boolean" && teams)
+          await teams.setEnabled(agent, params.teamMode);
         result = {
           model: agent.model.current(),
           preset: entry.preset,
           permissionPreset: this.ctx
             .get("permissionPresets")
             ?.current(agent.session),
+          ...(teams ? { teamMode: teams.isEnabled(agent) } : {}),
         };
         break;
       }
@@ -1461,11 +1472,16 @@ export class BridgeService {
       return Promise.reject(new Error("cwd must be absolute"));
     if (params.model !== undefined && selection(params.model) === undefined)
       return Promise.reject(new Error("Invalid model selection"));
+    const teams = this.agentTeams();
+    if (params.teamMode !== undefined && !teams)
+      return Promise.reject(
+        new Error("Agent Teams are unavailable in this profile"),
+      );
     this.roots.add(id);
     this.tracked.add(id);
     if (params.preapprovedTools?.length)
       this.preapproved.set(id, params.preapprovedTools);
-    const task = this.performOpen(id, params);
+    const task = this.performOpen(id, params, teams);
     this.opening.set(id, task);
     void task.then(
       () => this.opening.delete(id),
@@ -1486,6 +1502,7 @@ export class BridgeService {
   private async performOpen(
     id: string,
     params: SessionOpenParams,
+    teams: HostServices["agentTeams"],
   ): Promise<SessionOpenResult> {
     const query = this.ctx.get("sessionQuery");
     const presets = this.ctx.get("agentPresets");
@@ -1540,6 +1557,8 @@ export class BridgeService {
       if (params.model) handle.agent.model.select(model);
       if (params.permissionPreset)
         await this.setPermissionPreset(handle.agent, params.permissionPreset);
+      if (params.teamMode !== undefined && teams)
+        await teams.setEnabled(handle.agent, params.teamMode);
       this.owned.set(id, {
         handle,
         preset: preset.id,
@@ -1558,6 +1577,7 @@ export class BridgeService {
         permissionPreset: this.ctx
           .get("permissionPresets")
           ?.current(handle.agent.session),
+        ...(teams ? { teamMode: teams.isEnabled(handle.agent) } : {}),
         ...(usage ? { usage } : {}),
         events,
         ...(subagents.length > 0 ? { subagents } : {}),
@@ -1657,6 +1677,15 @@ export class BridgeService {
     }
     if (permission.current(agent.session) !== preset)
       throw new Error("Permission preset was not applied");
+  }
+
+  private agentTeams(): HostServices["agentTeams"] {
+    try {
+      return this.ctx.get("agentTeams");
+    } catch {
+      // Profiles without the Team domain may not register the service at all.
+      return undefined;
+    }
   }
 
   private respond(params: Record<string, unknown>): void {
@@ -1963,6 +1992,11 @@ function validateOpen(params: Record<string, unknown>): SessionOpenParams {
       params.permissionPreset,
       "permissionPreset",
     );
+  if (params.teamMode !== undefined) {
+    if (typeof params.teamMode !== "boolean")
+      throw new Error("teamMode must be boolean");
+    result.teamMode = params.teamMode;
+  }
   if (params.resume !== undefined) {
     if (typeof params.resume !== "boolean")
       throw new Error("resume must be boolean");

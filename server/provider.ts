@@ -75,6 +75,12 @@ const CAPABILITIES = [
 ] as const;
 const PERMISSION_PRESET_SETTING = "permissionPreset";
 const PLAN_MODE_SETTING = "planMode";
+const TEAM_MODE_SETTING = "teamMode";
+const SESSION_SETTING_KEYS: ReadonlySet<string> = new Set([
+  PERMISSION_PRESET_SETTING,
+  PLAN_MODE_SETTING,
+  TEAM_MODE_SETTING,
+]);
 // Leave room for the host's ten-second safety-query deadline and IPC overhead.
 const RUNTIME_SAFETY_TIMEOUT_MS = 5_000;
 
@@ -181,6 +187,8 @@ interface SessionState {
   commands: SlashCommand[];
   /** DSH plan mode, from the latest `plan/mode` event. */
   planMode: boolean;
+  /** DSH Agent Teams mode, from the latest `team/mode` event or open result. */
+  teamMode: boolean;
   pendingInteractions: Map<string, InteractionRequest>;
   lane: Promise<void>;
   /** Includes admitted input still waiting for its dispatch microtask or lane. */
@@ -192,6 +200,7 @@ interface SessionState {
 }
 
 export function createDshProvider(options: DshProviderOptions): ProviderRegistration {
+  const readConfigured = options.configured;
   return {
     id: "dsh-pi",
     label: DSH_PROVIDER_LABEL,
@@ -199,7 +208,7 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
     icon: "dsh.svg",
     getCatalogCacheKey: async (request) => {
       options.observeLaunch?.(request.launch);
-      const configured = (await options.configured?.(request.launch ? { providerLaunch: request.launch } : undefined)) ?? {};
+      const configured = (await readConfigured?.(request.launch ? { providerLaunch: request.launch } : undefined)) ?? {};
       const launch = describeDshLaunch(resolveDshLaunch(configured.executable, request.launch));
       const scope = request.scope === "workspace" ? request.cwd : "global";
       const profileEnv = bridgeEnv(request.launch ? { providerLaunch: request.launch } : {});
@@ -211,7 +220,7 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
     command: [options.command ?? "dsh"],
     async status(request) {
       options.observeLaunch?.(request?.launch);
-      const configured = (await options.configured?.(request?.launch ? { providerLaunch: request.launch } : undefined)) ?? {};
+      const configured = (await readConfigured?.(request?.launch ? { providerLaunch: request.launch } : undefined)) ?? {};
       return dshStatus(
         resolveDshLaunch(configured.executable, request?.launch),
         request?.launch?.env,
@@ -240,6 +249,9 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
         providerLaunch?.env,
         options.streamCoalesce ?? {},
         options.jobsObserver,
+        readConfigured
+          ? () => readConfigured(providerLaunch ? { providerLaunch } : undefined)
+          : undefined,
       );
     },
   };
@@ -290,6 +302,7 @@ function createConnection(
   launchEnv: Readonly<Record<string, string>> | undefined,
   streamCoalesce: StreamCoalesceConfig = {},
   jobsObserver?: SessionJobsObserver,
+  configured?: () => Promise<DshConfigured> | DshConfigured,
 ): ProviderConnection {
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, SessionState>();
@@ -337,7 +350,7 @@ function createConnection(
         await dispatch(input, {
           discoveryBridge, createBridge, sessions, emit, capabilities, detectVersion, launchEnv,
           trackedBridges, closeBridge,
-          isClosed: () => closed, streamCoalesce, jobsObserver,
+          isClosed: () => closed, streamCoalesce, jobsObserver, configured,
         });
       }).catch((error) => failInput(input, error, emit)).finally(() => {
         if (operationSession) operationSession.pendingOperations -= 1;
@@ -459,6 +472,13 @@ function listenToSessionBridge(
           // Covers /permission and any other DSH-side preset change.
           if (session.open.permissionPreset !== event.data.preset) {
             session.open = { ...session.open, permissionPreset: event.data.preset };
+            emitConfig(session, emit);
+          }
+        }
+        if (event.type === "team/mode" && typeof event.data.enabled === "boolean") {
+          // Covers the Paseo toggle and any DSH-side Team selection change.
+          if (session.teamMode !== event.data.enabled) {
+            session.teamMode = event.data.enabled;
             emitConfig(session, emit);
           }
         }
@@ -713,6 +733,7 @@ interface DispatchState {
   isClosed(): boolean;
   streamCoalesce: StreamCoalesceConfig;
   jobsObserver?: SessionJobsObserver;
+  configured?: () => Promise<DshConfigured> | DshConfigured;
 }
 
 async function dispatch(input: ProviderInput, state: DispatchState): Promise<void> {
@@ -835,12 +856,23 @@ async function openSession(
     const permissionPreset = nativeId
       ? undefined
       : openPermissionPreset(input.config, bridge.initialized.catalog);
+    const teamModeSupported = bridge.initialized.capabilities.teamMode === true;
+    // New sessions take an explicit selection, then the host default; resumed
+    // sessions keep their persisted native selection instead of forwarding a stored value.
+    let teamMode: boolean | undefined;
+    if (teamModeSupported && !nativeId) {
+      const explicit = openSettings[TEAM_MODE_SETTING];
+      teamMode = typeof explicit === "boolean"
+        ? explicit
+        : (await state.configured?.())?.agentTeamsDefault;
+    }
     const opened = await bridge.request("session.open", {
       ...(nativeId ? { sessionId: nativeId, resume: true } : {}),
       cwd: input.config.cwd,
       ...(selection ? { model: selection } : {}),
       ...(!nativeId && input.config.mode ? { preset: input.config.mode } : {}),
       ...(permissionPreset ? { permissionPreset } : {}),
+      ...(teamMode !== undefined ? { teamMode } : {}),
       ...(input.config.systemPrompt?.trim() ? { systemPrompt: input.config.systemPrompt } : {}),
       ...(input.config.toolPolicy
         ? { preapprovedTools: preapprovedTools(input.config) }
@@ -878,6 +910,7 @@ async function openSession(
       metricsEnabled: state.capabilities.includes("session.metrics"),
       commands,
       planMode: latestPlanMode(opened.events),
+      teamMode: opened.teamMode ?? latestTeamMode(opened.events),
       pendingInteractions: new Map(),
       lane: Promise.resolve(),
       pendingOperations: 0,
@@ -1184,11 +1217,13 @@ async function configureSession(
   if (typeof planMode === "boolean" && planMode !== session.planMode) {
     await setPlanMode(session, planMode);
   }
+  const teamMode = input.changes.settings?.[TEAM_MODE_SETTING];
   const configured = await session.bridge.request("session.configure", {
     sessionId: session.nativeId,
     ...(selection ? { model: selection } : {}),
     ...(preset ? { preset } : {}),
     ...(permissionPreset ? { permissionPreset } : {}),
+    ...(typeof teamMode === "boolean" ? { teamMode } : {}),
   });
   session.config = next;
   session.open = {
@@ -1197,6 +1232,7 @@ async function configureSession(
     preset: configured.preset,
     permissionPreset: configured.permissionPreset,
   };
+  if (typeof configured.teamMode === "boolean") session.teamMode = configured.teamMode;
   emitConfig(session, state.emit);
   state.emit({ type: "request.completed", requestId: input.requestId });
 }
@@ -1801,27 +1837,35 @@ function validateAdmission(
   }
 }
 
+function validateSettingTypes(values: Readonly<Record<string, unknown>>, prefix: string): void {
+  const permissionPreset = values[PERMISSION_PRESET_SETTING];
+  if (permissionPreset !== undefined && typeof permissionPreset !== "string") {
+    throw new Error(`DSH ${prefix}permissionPreset must be a string`);
+  }
+  const planMode = values[PLAN_MODE_SETTING];
+  if (planMode !== undefined && typeof planMode !== "boolean") {
+    throw new Error(`DSH ${prefix}planMode must be a boolean`);
+  }
+  const teamMode = values[TEAM_MODE_SETTING];
+  if (teamMode !== undefined && typeof teamMode !== "boolean") {
+    throw new Error(`DSH ${prefix}teamMode must be a boolean`);
+  }
+}
+
 export function validateSessionConfig(config: ProviderSessionConfig): void {
   validateSettings(config.settings);
-  // Paseo stores the permission preset and plan-mode choice under providerOptions
-  // for agents created before the settings split, and sends them again on resume.
-  // Rejecting the whole bag made those agents unopenable; accept exactly the two
-  // keys this provider implements and name any other key.
+  // Paseo stores provider options under providerOptions for agents created before
+  // the settings split, and sends them again on resume. Rejecting the whole bag
+  // made those agents unopenable; accept exactly the keys this provider
+  // implements and name any other key.
   const options = config.providerOptions ?? {};
-  const unsupported = Object.keys(options).filter(
-    (key) => key !== PERMISSION_PRESET_SETTING && key !== PLAN_MODE_SETTING,
-  );
+  const unsupported = Object.keys(options).filter((key) => !SESSION_SETTING_KEYS.has(key));
   if (unsupported.length > 0) {
     throw new Error(
       `DSH does not support session config: ${unsupported.map((key) => `providerOptions.${key}`).join(", ")}`,
     );
   }
-  if (options[PERMISSION_PRESET_SETTING] !== undefined && typeof options[PERMISSION_PRESET_SETTING] !== "string") {
-    throw new Error("DSH providerOptions.permissionPreset must be a string");
-  }
-  if (options[PLAN_MODE_SETTING] !== undefined && typeof options[PLAN_MODE_SETTING] !== "boolean") {
-    throw new Error("DSH providerOptions.planMode must be a boolean");
-  }
+  validateSettingTypes(options, "providerOptions.");
 }
 
 /** The settings a session opens with: stored providerOptions first, explicit settings win. */
@@ -1892,6 +1936,11 @@ function hasPlanCommand(session: SessionState): boolean {
 function latestPlanMode(events: readonly { type: string; data: Record<string, unknown> }[]): boolean {
   const last = events.findLast((event) => event.type === "plan/mode");
   return last?.data.active === true;
+}
+
+function latestTeamMode(events: readonly { type: string; data: Record<string, unknown> }[]): boolean {
+  const last = events.findLast((event) => event.type === "team/mode");
+  return last?.data.enabled === true;
 }
 
 /** Toggle plan mode through DSH's own `/plan` command, which records `plan/mode`. */
@@ -2034,6 +2083,17 @@ function configState(session: SessionState, source: BridgeCatalog): ProviderConf
             },
           ]
         : []),
+      ...(session.bridge.initialized.capabilities.teamMode === true
+        ? [
+            {
+              type: "toggle" as const,
+              id: TEAM_MODE_SETTING,
+              label: "Agent Teams",
+              description: "DSH Agent Teams: shared task board and team policy for subagent trees",
+              value: session.teamMode,
+            },
+          ]
+        : []),
     ],
   };
 }
@@ -2049,20 +2109,11 @@ function modelId(source: BridgeCatalog, selection?: ModelSelection): string | un
 
 function validateSettings(settings: Readonly<Record<string, unknown>> | undefined): void {
   const values = settings ?? {};
-  const unsupported = Object.keys(values).filter(
-    (key) => key !== PERMISSION_PRESET_SETTING && key !== PLAN_MODE_SETTING,
-  );
+  const unsupported = Object.keys(values).filter((key) => !SESSION_SETTING_KEYS.has(key));
   if (unsupported.length > 0) {
     throw new Error(`DSH does not support session settings: ${unsupported.join(", ")}`);
   }
-  const value = values[PERMISSION_PRESET_SETTING];
-  if (value !== undefined && typeof value !== "string") {
-    throw new Error("DSH permissionPreset must be a string");
-  }
-  const plan = values[PLAN_MODE_SETTING];
-  if (plan !== undefined && typeof plan !== "boolean") {
-    throw new Error("DSH planMode must be a boolean");
-  }
+  validateSettingTypes(values, "");
 }
 
 function selectedPermissionPreset(

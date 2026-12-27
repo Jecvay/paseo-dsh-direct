@@ -10,17 +10,17 @@ Paseo 把本插件在 `session.config` 中声明的 `permissionPreset`（select�
 
 ## 决定
 
-- `validateSessionConfig` 接受 `permissionPreset`（string）与 `planMode`（boolean）并校验类型；遇到其他键时按 `providerOptions.<key>` 点名拒绝。
+- `validateSessionConfig` 接受 `permissionPreset`（string）、`planMode`（boolean）与 `teamMode`（boolean）并校验类型；遇到其他键时按 `providerOptions.<key>` 点名拒绝。
 - 新建会话时，把 `providerOptions` 与显式 `settings` 合并成初始设置，显式 `settings` 优先；只传 `providerOptions` 时也使用它的值。
-- 恢复已有会话（带 `persistence.data.dshSessionId`）时，计划和权限都以 DSH 原生历史为准。插件不向桥接下发 `permissionPreset`，也不调用 `/plan`；上报给 Paseo 的计划状态取最后一条 `plan/mode` 事件，权限状态取 DSH 的当前值。
-- 新建会话只接受仍然有效的保存值。显式 `settings` 里的 `permissionPreset` 必须存在；仅来自 `providerOptions` 的 preset 若当前 profile 已没有，就不下发，沿用 DSH 默认。profile 没有 `/plan` 命令时不下发计划模式。这样陈旧快照不会再次挡住打开。
-- `server/provider.test.ts` 覆盖真实恢复路径：带 `persistence` 和 `plan/mode` 历史事件（`true` → `false`），断言透传 `sessionId` 与 `resume: true`，不下发 `permissionPreset` 或 `/plan`，配置跟随历史。测试还覆盖新建会话应用保存值、忽略已消失的 preset、跳过不可用的计划命令、显式设置里的未知 preset 仍然报错，以及未知键和两项字段的类型校验。
+- 恢复已有会话（带 `persistence.data.dshSessionId`）时，计划、权限和 Agent Teams 都以 DSH 原生历史为准。插件不向桥接下发 `permissionPreset`，也不调用 `/plan`；上报给 Paseo 的计划状态取最后一条 `plan/mode` 事件，权限状态取 DSH 的当前值，Agent Teams 状态取打开结果与 `team/mode` 事件，不转发存储的 `teamMode`。
+- 新建会话只接受仍然有效的保存值。显式 `settings` 里的 `permissionPreset` 必须存在；仅来自 `providerOptions` 的 preset 若当前 profile 已没有，就不下发，沿用 DSH 默认。profile 没有 `/plan` 命令时不下发计划模式；profile 不支持 Agent Teams 时不显示开关，也不下发 `teamMode`。这样陈旧快照不会再次挡住打开。
+- `server/provider.test.ts` 覆盖真实恢复路径：带 `persistence` 和 `plan/mode` 历史事件（`true` → `false`），断言透传 `sessionId` 与 `resume: true`，不下发 `permissionPreset` 或 `/plan`，配置跟随历史。测试还覆盖新建会话应用保存值、忽略已消失的 preset、跳过不可用的计划命令、显式设置里的未知 preset 仍然报错，以及未知键和各字段的类型校验。
 
 ## 考虑过的其他做法
 
 - **恢复时也按 `providerOptions.planMode` 调 `/plan` 对齐**：在 Paseo 里批准计划后 DSH 会写入 `plan/mode: false`，而 Paseo 存的 `providerOptions.planMode` 仍是 `true`，重开会话会再次下发 `/plan` 覆盖历史；无 `plan` 命令的 preset 还会因 `Unknown command: plan` 直接打开失败——放弃，恢复统一以 DSH 历史为准。
 - **忽略任何非空 `providerOptions`**：能打开会话，但新建会话仅通过 `providerOptions` 传入的预设或计划开关会被静默丢弃，未知键与类型错误也无从发现——放弃。
-- **把 `providerOptions` 整体映射进 `settings`**：`auto_accept`、`plan_mode` 属于其他插件，做通用映射会把不属于本插件的语义猜进来——放弃，只认本插件声明的两个键。
+- **把 `providerOptions` 整体映射进 `settings`**：`auto_accept`、`plan_mode` 属于其他插件，做通用映射会把不属于本插件的语义猜进来——放弃，只认本插件声明的键。
 - **让 Paseo 停止回传**：需改动宿主协议，且存量记录已经落盘，迁移成本远高于在插件侧校验接受——放弃。
 
 ## 后果

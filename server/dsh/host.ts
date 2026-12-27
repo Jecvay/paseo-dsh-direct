@@ -301,6 +301,14 @@ export interface HostServices {
         }
       | undefined;
   };
+  /**
+   * DSH Agent Teams service. Optional: profiles built without the Team domain
+   * omit it, and the bridge then reports no team-mode capability.
+   */
+  agentTeams?: {
+    isEnabled(caller: HostAgent): boolean;
+    setEnabled(agent: HostAgent, enabled: boolean, signal?: AbortSignal): Promise<void>;
+  };
   schedule?: {
     catalog?(): Promise<readonly unknown[]>;
   };

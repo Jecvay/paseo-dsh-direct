@@ -1,15 +1,37 @@
 import { useSettings, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Text, View } from "react-native";
 import { settingsMessages } from "./settings-messages.js";
-import { ScrollView, SettingsAction, SettingsInput, SettingsRow, TextInput } from "@getpaseo/plugin/client/ui";
+import { ScrollView, SettingsAction, SettingsInput, SettingsRow, SettingsSwitch, TextInput } from "@getpaseo/plugin/client/ui";
 import SettingsSection from "./settings-section.js";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { DEFAULT_STARTUP_TIMEOUT_SECONDS, DSH_SETTINGS, MAX_STARTUP_TIMEOUT_SECONDS, type DshSettingsValues } from "../shared/settings.js";
 import { DEFAULT_PROFILE } from "../shared/profile.js";
 import SubagentSettings from "./subagent-settings.js";
 import ProviderNameSettings from "./provider-name.js";
 
-/** Edits the dsh executable, profile and startup timeout that the server reads when it launches a bridge. */
+function AgentTeamsDefaultSwitch({ label, hint, initial, disabled, onChange }: {
+  label: string;
+  hint: string;
+  initial: boolean;
+  disabled: boolean;
+  onChange(value: boolean): void;
+}) {
+  const [value, setValue] = useState(initial);
+  return (
+    <SettingsSwitch
+      label={label}
+      hint={hint}
+      value={value}
+      onValueChange={(next) => {
+        setValue(next);
+        onChange(next);
+      }}
+      disabled={disabled}
+    />
+  );
+}
+
+/** Edits the dsh executable, profile, startup timeout and new-session Agent Teams default that the server reads. */
 export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
   const { t } = useTranslation(settingsMessages);
   const settings = useSettings(DSH_SETTINGS);
@@ -54,15 +76,18 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
     draftState.current = { revision, edits: {} };
   }
   const draft = { current: draftState.current.edits };
-  const save = () =>
+  const save = () => {
+    const agentTeamsDefault = draft.current.agentTeamsDefault ?? values.agentTeamsDefault;
     void settings.save(
       {
         executable: draft.current.executable ?? values.executable ?? "",
         profile: draft.current.profile ?? values.profile ?? "",
         startupTimeoutSeconds: draft.current.startupTimeoutSeconds ?? values.startupTimeoutSeconds ?? "",
+        ...(agentTeamsDefault !== undefined ? { agentTeamsDefault } : {}),
       },
       revision,
     );
+  };
 
   return (
     <ScrollView>
@@ -124,6 +149,18 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
           actionLabel={settings.saving ? t("saving") : t("save")}
           onPress={save}
           disabled={settings.saving}
+        />
+      </SettingsSection>
+      <SettingsSection title={t("agentTeams")} theme={theme}>
+        <AgentTeamsDefaultSwitch
+          key={`agent-teams-${revision}`}
+          label={t("agentTeamsDefault")}
+          hint={t("agentTeamsDefaultHint")}
+          initial={values.agentTeamsDefault === true}
+          disabled={settings.saving}
+          onChange={(value) => {
+            draft.current.agentTeamsDefault = value;
+          }}
         />
       </SettingsSection>
       <SubagentSettings theme={theme} launchRevision={revision} launchSaving={settings.saving} />

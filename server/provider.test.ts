@@ -26,6 +26,10 @@ class FakeBridge implements DshBridge {
   openedUsage: BridgeUsage | undefined;
   /** Whether the profile advertises DSH's `/plan` command. */
   hasPlanCommand = true;
+  /** Current Agent Teams state returned by `session.open`/`session.configure`. */
+  teamMode = false;
+  /** Simulate a bridge that declares teamMode but omits it from open/configure results. */
+  omitTeamModeResult = false;
   readonly initialized: BridgeInitializeResult = {
     protocolVersion: 1,
     profile: "paseo",
@@ -87,14 +91,31 @@ class FakeBridge implements DshBridge {
     }
     if (method === "session.open") {
       const open = params as BridgeMethods["session.open"]["params"];
+      if (open.teamMode !== undefined && !this.initialized.capabilities.teamMode)
+        throw new Error("Agent Teams are unavailable in this profile");
+      if (typeof open.teamMode === "boolean") this.teamMode = open.teamMode;
       return {
         sessionId: open.sessionId ?? "native-new",
         cwd: open.cwd,
         model: this.initialized.catalog.defaultModel,
         preset: "default",
         permissionPreset: open.permissionPreset ?? "read-only",
+        ...(this.initialized.capabilities.teamMode && !this.omitTeamModeResult
+          ? { teamMode: this.teamMode }
+          : {}),
         ...(this.openedUsage ? { usage: this.openedUsage } : {}),
         events: this.openedEvents,
+      } as BridgeMethods[Name]["result"];
+    }
+    if (method === "session.configure") {
+      const configure = params as BridgeMethods["session.configure"]["params"];
+      if (configure.teamMode !== undefined && !this.initialized.capabilities.teamMode)
+        throw new Error("Agent Teams are unavailable in this profile");
+      if (typeof configure.teamMode === "boolean") this.teamMode = configure.teamMode;
+      return {
+        ...(this.initialized.capabilities.teamMode && !this.omitTeamModeResult
+          ? { teamMode: this.teamMode }
+          : {}),
       } as BridgeMethods[Name]["result"];
     }
     if (method === "interaction.respond" && this.closeInteractionSynchronously) {
@@ -592,6 +613,205 @@ describe("dsh provider", () => {
       images: [],
     });
     assert.equal(planSetting()?.value, false);
+    await connection.close();
+  });
+
+  it("applies explicit Agent Teams settings before the host default and omits an unset default", async () => {
+    const cases: Array<{
+      defaultEnabled: boolean | undefined;
+      settings: { teamMode?: boolean };
+      expected: boolean | undefined;
+    }> = [
+      { defaultEnabled: false, settings: { teamMode: true }, expected: true },
+      { defaultEnabled: true, settings: { teamMode: false }, expected: false },
+      { defaultEnabled: true, settings: {}, expected: true },
+      { defaultEnabled: false, settings: {}, expected: false },
+      { defaultEnabled: undefined, settings: {}, expected: undefined },
+    ];
+    for (const item of cases) {
+      const bridge = new FakeBridge();
+      bridge.initialized.capabilities.teamMode = true;
+      const provider = createDshProvider({
+        createBridge: async () => bridge,
+        detectDshVersion: noVersionWarning,
+        configured: () => (item.defaultEnabled === undefined ? {} : { agentTeamsDefault: item.defaultEnabled }),
+      });
+      const connection = await provider.connect({ versions: [1], capabilities: ["session.configure"] });
+      connection.onEvent(() => {});
+      await connection.send({
+        type: "session.open",
+        requestId: "open-case",
+        sessionId: "paseo-case",
+        config: { cwd: "/repo", env: {}, persist: false, mcpServers: {}, settings: item.settings },
+        history: "skip",
+      });
+      await tick();
+      await tick();
+      const params = bridge.calls.find((call) => call.method === "session.open")?.params as {
+        teamMode?: boolean;
+      };
+      assert.equal(params.teamMode, item.expected, JSON.stringify(item));
+      assert.equal("teamMode" in params, item.expected !== undefined, JSON.stringify(item));
+      await connection.close();
+    }
+  });
+
+  it("exposes DSH Agent Teams as a toggle and follows team/mode events", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.capabilities.teamMode = true;
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "paseo-1",
+      config: { cwd: "/repo", env: {}, persist: true, mcpServers: {}, settings: { teamMode: true } },
+      history: "skip",
+    });
+    await tick();
+    await tick();
+    assert.equal(events.some((event) => event.type === "request.failed"), false);
+    assert.deepEqual(bridge.calls.find((call) => call.method === "session.open")?.params, {
+      cwd: "/repo",
+      model: { provider: "deepseek", model: "chat" },
+      teamMode: true,
+    });
+    const teamSetting = () => {
+      const config = events.filter((event) => event.type === "session.config").at(-1);
+      return config?.type === "session.config"
+        ? config.config.settings?.find((setting) => setting.id === "teamMode")
+        : undefined;
+    };
+    assert.equal(teamSetting()?.value, true);
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-team",
+      sessionId: "paseo-1",
+      changes: { settings: { teamMode: false } },
+    });
+    await tick();
+    await tick();
+    assert.deepEqual(bridge.calls.find((call) => call.method === "session.configure")?.params, {
+      sessionId: "native-new",
+      teamMode: false,
+    });
+    assert.equal(teamSetting()?.value, false);
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "team/mode", seq: 50, time: 7, data: { enabled: true } },
+      images: [],
+    });
+    assert.equal(teamSetting()?.value, true);
+    await connection.close();
+  });
+
+  it("keeps a resumed session's native Agent Teams selection and reads team/mode events when the result omits it", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.capabilities.teamMode = true;
+    bridge.omitTeamModeResult = true;
+    bridge.openedEvents = [{ type: "team/mode", seq: 1, time: 1, data: { enabled: true } }];
+    const provider = createDshProvider({
+      createBridge: async () => bridge,
+      detectDshVersion: noVersionWarning,
+      configured: () => ({ agentTeamsDefault: false }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-resume",
+      sessionId: "paseo-resume",
+      persistence: { version: 1, data: { dshSessionId: "native-old" } },
+      config: {
+        cwd: "/repo",
+        env: {},
+        persist: true,
+        mcpServers: {},
+        settings: { teamMode: false },
+        providerOptions: { teamMode: false },
+      },
+      history: "skip",
+    });
+    await tick();
+    await tick();
+    assert.equal(events.some((event) => event.type === "request.failed"), false);
+    const openParams = bridge.calls
+      .filter((call) => call.method === "session.open")
+      .map((call) => call.params as { resume?: boolean; teamMode?: boolean });
+    assert.deepEqual(openParams, [{ sessionId: "native-old", resume: true, cwd: "/repo" }]);
+    assert.equal("teamMode" in openParams[0]!, false);
+    const configEvent = events.filter((event) => event.type === "session.config").at(-1);
+    assert.equal(
+      configEvent?.type === "session.config"
+        ? configEvent.config.settings?.find((setting) => setting.id === "teamMode")?.value
+        : undefined,
+      true,
+    );
+    await connection.close();
+  });
+
+  it("ignores stored Agent Teams choices when the profile has no Agent Teams service", async () => {
+    const bridge = new FakeBridge();
+    const provider = createDshProvider({
+      createBridge: async () => bridge,
+      detectDshVersion: noVersionWarning,
+      configured: () => ({ agentTeamsDefault: true }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-no-teams",
+      sessionId: "paseo-no-teams",
+      config: {
+        cwd: "/repo",
+        env: {},
+        persist: false,
+        mcpServers: {},
+        settings: { teamMode: true },
+        providerOptions: { teamMode: true },
+      },
+      history: "skip",
+    });
+    await tick();
+    await tick();
+    assert.equal(events.some((event) => event.type === "request.failed"), false);
+    const openParams = bridge.calls.find((call) => call.method === "session.open")?.params as {
+      teamMode?: boolean;
+    };
+    assert.equal("teamMode" in openParams, false);
+    const config = events.filter((event) => event.type === "session.config").at(-1);
+    assert.equal(
+      config?.type === "session.config"
+        ? config.config.settings?.some((setting) => setting.id === "teamMode")
+        : true,
+      false,
+    );
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-no-teams",
+      sessionId: "paseo-no-teams",
+      changes: { settings: { teamMode: true } },
+    });
+    await tick();
+    await tick();
+    const failure = events.find(
+      (event): event is Extract<ProviderEvent, { type: "request.failed" }> => event.type === "request.failed",
+    );
+    assert.match(failure?.error.message ?? "", /Agent Teams are unavailable in this profile/);
     await connection.close();
   });
 
@@ -1731,6 +1951,14 @@ describe("dsh provider", () => {
     assert.throws(
       () => validateSessionConfig({ ...base, providerOptions: { planMode: "on" } }),
       /DSH providerOptions\.planMode must be a boolean/,
+    );
+    assert.throws(
+      () => validateSessionConfig({ ...base, providerOptions: { teamMode: "on" } }),
+      /DSH providerOptions\.teamMode must be a boolean/,
+    );
+    assert.throws(
+      () => validateSessionConfig({ ...base, settings: { teamMode: "on" } }),
+      /DSH teamMode must be a boolean/,
     );
   });
 

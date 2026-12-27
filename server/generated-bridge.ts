@@ -1301,7 +1301,8 @@ var BridgeService = class {
             approvals: Boolean(this.ctx.get("approval")),
             questions: Boolean(this.ctx.get("userQuestions")),
             history: true,
-            cancel: true
+            cancel: true,
+            teamMode: Boolean(this.agentTeams())
           },
           catalog: await this.catalog()
         };
@@ -1361,6 +1362,13 @@ var BridgeService = class {
         const entry = this.owned.get(String(agent.id));
         if (agent.status !== "idle")
           throw new Error("Configuration requires an idle session");
+        const teams = this.agentTeams();
+        if (params.teamMode !== void 0) {
+          if (typeof params.teamMode !== "boolean")
+            throw new Error("teamMode must be boolean");
+          if (!teams)
+            throw new Error("Agent Teams are unavailable in this profile");
+        }
         const model = params.model === void 0 ? void 0 : validateModel(params.model);
         const preset = params.preset === void 0 ? void 0 : nonempty(params.preset, "preset");
         const permissionPreset = params.permissionPreset === void 0 ? void 0 : nonempty(params.permissionPreset, "permissionPreset");
@@ -1369,10 +1377,13 @@ var BridgeService = class {
         if (model) agent.model.select(model);
         if (permissionPreset)
           await this.setPermissionPreset(agent, permissionPreset);
+        if (typeof params.teamMode === "boolean" && teams)
+          await teams.setEnabled(agent, params.teamMode);
         result = {
           model: agent.model.current(),
           preset: entry.preset,
-          permissionPreset: this.ctx.get("permissionPresets")?.current(agent.session)
+          permissionPreset: this.ctx.get("permissionPresets")?.current(agent.session),
+          ...teams ? { teamMode: teams.isEnabled(agent) } : {}
         };
         break;
       }
@@ -1625,11 +1636,16 @@ var BridgeService = class {
       return Promise.reject(new Error("cwd must be absolute"));
     if (params.model !== void 0 && selection(params.model) === void 0)
       return Promise.reject(new Error("Invalid model selection"));
+    const teams = this.agentTeams();
+    if (params.teamMode !== void 0 && !teams)
+      return Promise.reject(
+        new Error("Agent Teams are unavailable in this profile")
+      );
     this.roots.add(id);
     this.tracked.add(id);
     if (params.preapprovedTools?.length)
       this.preapproved.set(id, params.preapprovedTools);
-    const task = this.performOpen(id, params);
+    const task = this.performOpen(id, params, teams);
     this.opening.set(id, task);
     void task.then(
       () => this.opening.delete(id),
@@ -1646,7 +1662,7 @@ var BridgeService = class {
     );
     return task;
   }
-  async performOpen(id, params) {
+  async performOpen(id, params, teams) {
     const query = this.ctx.get("sessionQuery");
     const presets = this.ctx.get("agentPresets");
     let savedPreset;
@@ -1690,6 +1706,8 @@ var BridgeService = class {
       if (params.model) handle.agent.model.select(model);
       if (params.permissionPreset)
         await this.setPermissionPreset(handle.agent, params.permissionPreset);
+      if (params.teamMode !== void 0 && teams)
+        await teams.setEnabled(handle.agent, params.teamMode);
       this.owned.set(id, {
         handle,
         preset: preset.id,
@@ -1706,6 +1724,7 @@ var BridgeService = class {
         model: handle.agent.model.current() ?? model,
         preset: preset.id,
         permissionPreset: this.ctx.get("permissionPresets")?.current(handle.agent.session),
+        ...teams ? { teamMode: teams.isEnabled(handle.agent) } : {},
         ...usage ? { usage } : {},
         events,
         ...subagents.length > 0 ? { subagents } : {}
@@ -1786,6 +1805,13 @@ var BridgeService = class {
     }
     if (permission.current(agent.session) !== preset)
       throw new Error("Permission preset was not applied");
+  }
+  agentTeams() {
+    try {
+      return this.ctx.get("agentTeams");
+    } catch {
+      return void 0;
+    }
   }
   respond(params) {
     const pending = this.interactions.get(
@@ -2019,6 +2045,11 @@ function validateOpen(params) {
       params.permissionPreset,
       "permissionPreset"
     );
+  if (params.teamMode !== void 0) {
+    if (typeof params.teamMode !== "boolean")
+      throw new Error("teamMode must be boolean");
+    result.teamMode = params.teamMode;
+  }
   if (params.resume !== void 0) {
     if (typeof params.resume !== "boolean")
       throw new Error("resume must be boolean");
