@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200" role="img" aria-labelledby="title desc">
+  <title id="title">Issue #123 · 支持 dsh 0.4 并复用已有第三方模型</title>
+  <desc id="desc">上半部分：DSH Desktop 0.4.0-rc.1 上，插件 0.3.3 只声明支持 0.3 线并报版本不一致；第三方模型配在 Desktop 的 desktop profile，而插件默认新建 paseo-dsh-direct，读不到别的 profile 的模型，只剩官方模型；改用 acp 也一样。下半部分：插件 0.4.0 支持 dsh 0.4.x；文档说明把 desktop 或其它 profile 的 llm-pi-ai、agent-default-model 合并进生效 profile，或选择另一个 web 模板 profile，同一 DSH home 的 .credentials.yaml 凭据继续生效，Paseo 模型列表就能列出第三方模型；误选保留的 desktop 或非 web 模板时会给出迁移说明。底部：已用隔离 dsh 0.4.0-rc.1 与 Paseo 0.16.0、0.21.2、0.22.4 的脚本模型 E2E 验证；真实 Desktop 安装和收费模型未测；候选等待本人批准合并与发布。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536277"/></marker>
+    <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
+    <marker id="good-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#226c59"/></marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif; fill: #203043; }
+      .title { font-size: 42px; font-weight: 700; }
+      .sub { font-size: 22px; fill: #536277; }
+      .section { font-size: 28px; font-weight: 700; }
+      .node { font-size: 24px; font-weight: 600; text-anchor: middle; }
+      .node2 { font-size: 22px; font-weight: 600; text-anchor: middle; }
+      .small { font-size: 20px; fill: #536277; text-anchor: middle; }
+      .smalll { font-size: 20px; fill: #536277; }
+      .line { fill: none; stroke: #536277; stroke-width: 3.5; marker-end: url(#arrow); }
+      .bad { fill: none; stroke: #b7513e; stroke-width: 3.5; marker-end: url(#bad-arrow); }
+      .good { fill: none; stroke: #226c59; stroke-width: 3.5; marker-end: url(#good-arrow); }
+    </style>
+  </defs>
+  <rect width="1600" height="1200" fill="#f6f7f9"/>
+  <text class="title" x="70" y="78">Issue #123 · 支持 dsh 0.4 并复用已有第三方模型</text>
+  <text class="sub" x="70" y="118">问题路径 → 这次改了什么 → 现在的结果与待办</text>
+
+  <rect x="60" y="150" width="1480" height="310" rx="24" fill="#fff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="90" y="198">之前发生了什么</text>
+
+  <rect x="90" y="238" width="310" height="150" rx="16" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="node" x="245" y="282">DSH Desktop</text>
+  <text class="node2" x="245" y="316">dsh 0.4.0-rc.1</text>
+  <text class="small" x="245" y="350">第三方模型配在</text>
+  <text class="small" x="245" y="374">desktop profile</text>
+
+  <path class="bad" d="M408 313 H440"/>
+  <rect x="450" y="238" width="320" height="150" rx="16" fill="#fff1eb" stroke="#b7513e" stroke-width="3"/>
+  <text class="node" x="610" y="282">插件 0.3.3</text>
+  <text class="node2" x="610" y="316">只声明支持 0.3 线</text>
+  <text class="small" x="610" y="350">版本号报不一致</text>
+  <text class="small" x="610" y="374">新装用户都会遇到</text>
+
+  <path class="bad" d="M778 313 H810"/>
+  <rect x="820" y="238" width="320" height="150" rx="16" fill="#fff1eb" stroke="#b7513e" stroke-width="3"/>
+  <text class="node" x="980" y="282">默认新建 profile</text>
+  <text class="node2" x="980" y="316">读不到别的 profile</text>
+  <text class="small" x="980" y="350">paseo-dsh-direct 只加载</text>
+  <text class="small" x="980" y="374">web 模板里的配置</text>
+
+  <path class="bad" d="M1148 313 H1180"/>
+  <rect x="1190" y="238" width="310" height="150" rx="16" fill="#fff1eb" stroke="#b7513e" stroke-width="2"/>
+  <text class="node" x="1345" y="282">只剩官方模型</text>
+  <text class="node2" x="1345" y="316">选 acp 也一样</text>
+  <text class="small" x="1345" y="350">profile 的模型配置</text>
+  <text class="small" x="1345" y="374">互相隔离，不会继承</text>
+
+  <text class="smalll" x="90" y="426">另外：直接选 Desktop 的保留 profile 会被 CLI 拒绝；选 acp 等非 web 模板会被插件拒绝，原报错没有说明怎么迁移。</text>
+
+  <rect x="60" y="490" width="1480" height="340" rx="24" fill="#fff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="90" y="538">这次改成了什么</text>
+
+  <rect x="90" y="578" width="300" height="150" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="4"/>
+  <text class="node" x="240" y="620">插件 0.4.0</text>
+  <text class="node2" x="240" y="654">匹配 dsh 0.4.x</text>
+  <text class="small" x="240" y="688">版本线警告消失</text>
+  <text class="small" x="240" y="712">0.3 用户固定 0.3.3</text>
+
+  <path class="good" d="M398 653 H430"/>
+  <rect x="440" y="578" width="340" height="150" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="4"/>
+  <text class="node" x="610" y="620">合并模型配置</text>
+  <text class="node2" x="610" y="654">llm-pi-ai + 默认模型</text>
+  <text class="small" x="610" y="688">从 desktop 或其它 profile</text>
+  <text class="small" x="610" y="712">合并进生效 profile，不覆盖整份</text>
+
+  <path class="good" d="M788 653 H820"/>
+  <rect x="830" y="578" width="310" height="150" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="2"/>
+  <text class="node" x="985" y="620">凭据继续有效</text>
+  <text class="node2" x="985" y="654">同一 DSH home 的</text>
+  <text class="small" x="985" y="688">.credentials.yaml 共享</text>
+  <text class="small" x="985" y="712">未存储的才走环境变量</text>
+
+  <path class="good" d="M1148 653 H1180"/>
+  <rect x="1190" y="578" width="310" height="150" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="2"/>
+  <text class="node" x="1345" y="620">Paseo 模型列表</text>
+  <text class="node2" x="1345" y="654">出现第三方模型</text>
+  <text class="small" x="1345" y="688">并保留推理档位</text>
+  <text class="small" x="1345" y="712">也可改选 web 模板 profile</text>
+
+  <text class="smalll" x="90" y="780">不改写用户 profile；不直接启动 desktop。误选 desktop 或非 web 模板时，启动前直接给出合并步骤或选择说明；直接编辑 profile 可能被 DSH 热加载，建议空闲时改。</text>
+
+  <rect x="60" y="860" width="1480" height="290" rx="24" fill="#eef2f7"/>
+  <text class="section" x="90" y="908">候选状态</text>
+
+  <rect x="90" y="935" width="440" height="86" rx="14" fill="#fff" stroke="#226c59" stroke-width="2"/>
+  <text class="node2" x="310" y="970">已测：dsh 0.4.0-rc.1 隔离验证</text>
+  <text class="small" x="310" y="1000">握手、回合、恢复、模型迁移与凭据</text>
+
+  <rect x="560" y="935" width="460" height="86" rx="14" fill="#fff" stroke="#226c59" stroke-width="2"/>
+  <text class="node2" x="790" y="970">已测：Paseo 0.16.0 / 0.21.2 / 0.22.4</text>
+  <text class="small" x="790" y="1000">脚本模型 E2E：宿主、计划审批、Jobs</text>
+
+  <rect x="1050" y="935" width="450" height="86" rx="14" fill="#fff8e8" stroke="#9b742b" stroke-width="2"/>
+  <text class="node2" x="1275" y="970">未测：真实 Desktop 安装</text>
+  <text class="small" x="1275" y="1000">macOS/Windows 桌面端与收费模型</text>
+
+  <rect x="90" y="1045" width="680" height="76" rx="14" fill="#fff" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="node2" x="430" y="1078">编译、类型、单元测试、文档与笔记门禁、打包检查通过</text>
+  <text class="small" x="430" y="1104">代码审查与四路 simplify 已完成</text>
+
+  <path class="line" d="M780 1083 H820"/>
+  <rect x="830" y="1045" width="670" height="76" rx="14" fill="#fff8e8" stroke="#9b742b" stroke-width="2"/>
+  <text class="node2" x="1165" y="1078">候选等待本人批准合并与发布</text>
+  <text class="small" x="1165" y="1104">合并发布后核验 npm、tag 与 tarball，再请确认体验结案</text>
+</svg>
