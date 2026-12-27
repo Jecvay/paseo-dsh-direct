@@ -41,12 +41,26 @@ test("native DSH updates delegation policy in a running session and preserves se
   `);
   await writeFile(path.join(profile, "cordis.patch.yml"), JSON.stringify([{ insert: [{ id: "probe", name: probe }] }]));
   const bridges: DshBridge[] = [];
+  const executable = process.env.PASEO_DSH_EXECUTABLE?.trim() || "dsh";
+  const launchEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (/API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|DSH_|PASEO_|^XDG_|^AWS_|^AZURE_|^GOOGLE_|^OPENAI_|^ANTHROPIC_|^DEEPSEEK_|^SSH_AUTH_SOCK$|^GPG_AGENT_INFO$|PROXY/i.test(key)) continue;
+    if (/^(home|userprofile)$/i.test(key)) continue;
+    launchEnv[key] = value;
+  }
+  Object.assign(launchEnv, {
+    HOME: home, USERPROFILE: home, DSH_HOME: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_CACHE_HOME: path.join(home, ".cache"),
+    XDG_DATA_HOME: path.join(home, ".local/share"),
+    DEEPSEEK_API_KEY: "test-key-no-requests",
+  });
   const open = async () => {
     const bridge = await launchDshBridge({
       bridgeSource: DSH_BRIDGE_SOURCE,
       profile: "paseo",
-      executable: process.env.PASEO_DSH_EXECUTABLE,
-      env: { DSH_HOME: home, DEEPSEEK_API_KEY: "test-key-no-requests" },
+      providerLaunch: { command: executable, args: [], env: launchEnv },
       startupTimeoutMs: 30_000,
     });
     bridges.push(bridge);

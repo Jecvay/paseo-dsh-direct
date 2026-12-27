@@ -5,7 +5,7 @@
 ## 运行要求
 
 - Paseo 0.16.0 或更高版本。
-- 在运行 Paseo daemon 的机器上已安装并配置 DeepSeek Harness `dsh`（`0.3.x`；模型 API 密钥与配置由 `dsh` 从自身配置读取）。在 Windows 上，若 `PATH` 中没有 `dsh`，插件会自动探测已安装的 DSH Desktop 内置 `dsh`。
+- 在运行 Paseo daemon 的机器上已安装并配置 DeepSeek Harness `dsh`（`0.4.x`；模型 API 密钥与配置由 `dsh` 从自身配置读取）。在 Windows 上，若 `PATH` 中没有 `dsh`，插件会自动探测已安装的 DSH Desktop 内置 `dsh`。
 
 ## 核心能力
 

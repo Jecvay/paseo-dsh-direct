@@ -1,12 +1,12 @@
 # Compatibility
 
-Plugin 0.3.x supports dsh 0.3.x and requires Paseo 0.16.0 or later. The development SDK is `@getpaseo/plugin@0.21.2`. Linux Daemon integration tests pair dsh `0.3.0-rc.5` with Paseo `0.16.0` and `0.21.2`. Tests on both hosts check that injected MCP tools reach the model catalog. They also exercise live Jobs output and cancellation, idle cleanup, native session recovery, and plan review using a loopback model. Desktop and mobile rendering have not been tested on this release line. The npm build of this dsh release requires Node `^24.22.3 || >=26.13.1`.
+Plugin 0.4.x supports dsh 0.4.x and requires Paseo 0.16.0 or later. The development SDK is `@getpaseo/plugin@0.21.2`. Linux Daemon integration tests pair dsh `0.4.0-rc.1` with Paseo `0.16.0`, `0.21.2` and `0.22.4`. Tests check that injected MCP tools reach the model catalog. They also exercise live Jobs output and cancellation, idle cleanup, native session recovery, and plan review using a loopback model. Desktop and mobile rendering have not been tested on this release line; the `desktop` profile layout and copy steps follow DSH 0.4 documentation and source and have not been verified on a real Desktop installation. The npm build of this dsh release requires Node `^24.22.3 || >=26.13.1`.
 
 The provider probes the configured executable. A different or unreadable dsh version produces a warning. The bridge checks the profile’s required services at startup. Jobs subscriptions are available throughout the supported range. Logs open in Explorer on Paseo 0.16–0.18 and beside the conversation on newer desktop hosts. Paseo 0.20+ accepts the job ID as a panel parameter. Completed turns carry available turn metrics. The provider sends cumulative session metrics when the host negotiates `session.metrics`.
 
 ## npm releases and dist-tags
 
-The current release line uses npm’s `latest` tag. Users staying on dsh 0.2.x can pin `npm:paseo-dsh-direct@0.2.31`.
+The current release line uses npm’s `latest` tag. Users staying on dsh 0.3.x can pin `npm:paseo-dsh-direct@0.3.3`; users staying on dsh 0.2.x can pin `npm:paseo-dsh-direct@0.2.31`.
 
 Both the npm package and the Git repository contain `server/generated-bridge.ts` and `server/generated-version.ts`. Paseo compiles the shipped TypeScript when it loads the plugin and runs no plugin-level npm install or build command; an npm-source install still uses the host npm to fetch the package itself. After changing any source that enters the bridge bundle, or the version, run `npm run build` and commit both generated files; `verify:generated` checks them against a fresh build, and `verify:package` installs the packed tarball and checks the artifact. The repository `package-lock.json` pins development dependencies only; it is not shipped and is not needed to install the plugin.
 
@@ -16,7 +16,7 @@ Paseo's Install Plugin field has no Git ref input, so pasting a Git URL there al
 
 The plugin reuses the user's existing DSH installation, credentials, and native session storage. Its default profile is `paseo-dsh-direct`, created from DSH's official `web` template; an eligible web-template `paseo` profile from an earlier version stays in use. It needs no third-party DSH add-on. It does not upgrade or replace DSH, and it does not write credentials or machine-specific paths into the repository.
 
-The `dsh-pi` provider is separate from any existing provider named `dsh`. Models, provider routes, and presets are queried from the active profile rather than hard-coded. DSH interface extensions, such as browser UI plugins in the profile, do not become Paseo UI components.
+The `dsh-pi` provider is separate from any existing provider named `dsh`. Models, provider routes, and presets are queried from the active profile rather than hard-coded. Profiles do not share model providers: to reuse third-party models from DSH Desktop's reserved `desktop` profile or another profile, merge its model entries into the active profile or select another web-template profile, as described under [sharing model providers](installation.md#share-model-providers-with-other-dsh-profiles). DSH interface extensions, such as browser UI plugins in the profile, do not become Paseo UI components.
 
 If the profile cannot load, a required DSH service is unavailable, or a native session is locked by another client, the operation reports an error. Release validation must distinguish automated checks and Linux Daemon evidence from platform or real-model tests that have not been run.
 

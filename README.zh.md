@@ -4,15 +4,15 @@
 
 面向 [Paseo](https://github.com/getpaseo/paseo) 的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）原生直连插件——让你在 Paseo 桌面端、Web、iOS 和 Android 上直接驱动本机 `dsh`，获得流式思考输出、原生计划审批、子代理管理、工具图片展示与实时统计指标。
 
-`Paseo >= 0.16.0` · `dsh 0.3.x` · `npm:paseo-dsh-direct` · [MIT 许可](LICENSE)
+`Paseo >= 0.16.0` · `dsh 0.4.x` · `npm:paseo-dsh-direct` · [MIT 许可](LICENSE)
 
 ![DeepSeek Harness 直连版在 Paseo 中的界面：计划审批卡、模型与权限控制栏、回合与会话指标、子代理模型选择器](assets/readme/showcase.png)
 
 ## 安装
 
-请先在运行 Paseo daemon 的机器上安装 `dsh`（`0.3.x`），支持 macOS、Linux 和 Windows。Windows 上若 `PATH` 中没有 `dsh`，插件会自动探测已安装的 DSH Desktop 内置 `dsh`。
+请先在运行 Paseo daemon 的机器上安装 `dsh`（`0.4.x`），支持 macOS、Linux 和 Windows。Windows 上若 `PATH` 中没有 `dsh`，插件会自动探测已安装的 DSH Desktop 内置 `dsh`。
 
-用 npm 安装时，运行 `npm install -g @deepseek-ai/dsh@0.3.0-rc.5`，Node 版本须满足 `^24.22.3 || >=26.13.1`。
+用 npm 安装时，运行 `npm install -g @deepseek-ai/dsh@0.4.0-rc.1`，Node 版本须满足 `^24.22.3 || >=26.13.1`。仍在使用 dsh 0.3.x 时请把插件固定到 `npm:paseo-dsh-direct@0.3.3`。
 
 在 Paseo 中打开 **Settings → Plugins → Install Plugin**，粘贴任一来源：
 
@@ -65,7 +65,7 @@ paseo plugin update paseo-dsh-direct --yes     # 安装可用的版本
 
 新建对话时选择 **DeepSeek Harness**（Provider ID 为 `dsh-pi`）。本机已有原生 DSH 会话可通过 Paseo 的 **Import session** 导入并续聊。
 
-默认 DSH profile 是 `paseo-dsh-direct`。全新安装会基于 DSH 官方 `web` 模板创建它（位于 `~/.dsh/profiles/paseo-dsh-direct`，设置了 `$DSH_HOME` 时在其下），不修改 Paseo 或 DSH 核心。早先版本创建的 `paseo` profile 仍是 web 模板组成、且没有已知其他适配器的 bridge 时继续沿用，升级不会搬动或复制你的配置；不符合这条规则的旧 profile 保持原样，插件改用 `paseo-dsh-direct`，并在 stderr 说明一次。模型路由、默认模型与权限预设写在生效 profile 的 `cordis.patch.yml` 中；要改用新名字的步骤见[运行配置](docs/plugin-guide.md#运行配置)。
+默认 DSH profile 是 `paseo-dsh-direct`。全新安装会基于 DSH 官方 `web` 模板创建它（位于 `~/.dsh/profiles/paseo-dsh-direct`，设置了 `$DSH_HOME` 时在其下），不修改 Paseo 或 DSH 核心。早先版本创建的 `paseo` profile 仍是 web 模板组成、且没有已知其他适配器的 bridge 时继续沿用，升级不会搬动或复制你的配置；不符合这条规则的旧 profile 保持原样，插件改用 `paseo-dsh-direct`，并在 stderr 说明一次。模型路由、默认模型与权限预设写在生效 profile 的 `cordis.patch.yml` 中；要改用新名字的步骤见[运行配置](docs/plugin-guide.md#运行配置)。profile 之间不共享 provider：要复用 DSH Desktop 的 `desktop` profile 或其它 profile 里配置的第三方模型，把其中的 `llm-pi-ai` 与 `agent-default-model` 条目合并进生效 profile，详见[复用其它 profile 的第三方模型](docs/plugin-guide.md#复用其它-profile-的第三方模型)。插件不能直接启动 `desktop` profile。
 
 在 Paseo 的 **Settings → Plugins** 中打开插件行上的设置按钮即可调整运行配置（连接设置对新启动的桥接生效）：
 
@@ -83,7 +83,7 @@ paseo plugin update paseo-dsh-direct --yes     # 安装可用的版本
 
 ## 版本与兼容性
 
-- 插件版本号的 `major.minor` 跟随支持的 DSH 线（`0.3.x` ↔ `dsh 0.3.*`），`patch` 为插件独立发布计数。
+- 插件版本号的 `major.minor` 跟随支持的 DSH 线（`0.4.x` ↔ `dsh 0.4.*`），`patch` 为插件独立发布计数。
 - 最低要求 Paseo `0.16.0`。新宿主特性（`0.17.2+` 回合与会话指标）通过能力协商按需启用，在旧版本 Paseo 上自动降级。
 
 完整版本策略与实测记录见[兼容性说明](docs/compatibility.md)。
