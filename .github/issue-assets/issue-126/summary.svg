@@ -6,7 +6,7 @@
     <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
     <marker id="good-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#226c59"/></marker>
     <style>
-      text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif; fill: #203043; }
+      text { font-family: "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", "Microsoft YaHei", "PingFang SC", sans-serif; fill: #203043; }
       .title { font-size: 42px; font-weight: 700; }
       .sub { font-size: 22px; fill: #536277; }
       .section { font-size: 28px; font-weight: 700; }
@@ -17,7 +17,7 @@
       .bullet { font-size: 21px; fill: #203043; }
       .status { font-size: 24px; font-weight: 700; text-anchor: middle; }
       .status2 { font-size: 19px; fill: #42536a; text-anchor: middle; }
-      .status3 { font-size: 16px; fill: #536277; text-anchor: middle; }
+      .status3 { font-size: 18px; fill: #536277; text-anchor: middle; }
       .line { fill: none; stroke: #536277; stroke-width: 3.5; marker-end: url(#arrow); }
       .bad { fill: none; stroke: #b7513e; stroke-width: 3.5; marker-end: url(#bad-arrow); }
       .good { fill: none; stroke: #226c59; stroke-width: 3.5; marker-end: url(#good-arrow); }
@@ -64,16 +64,16 @@
   <text class="node2" x="255" y="754">只取 DSH 实际返回的模型</text>
   <text class="small" x="255" y="788">不再补入未配置的</text>
   <text class="small" x="255" y="814">默认模型</text>
-  <text class="small" x="255" y="850">空目录就是空</text>
-  <text class="small" x="255" y="878">不再显示幽灵模型</text>
+  <text class="small" x="255" y="850">目录为空就显示为空</text>
+  <text class="small" x="255" y="878">不再显示未配置的模型</text>
 
   <path class="good" d="M430 795 H472"/>
   <rect x="480" y="680" width="500" height="230" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="4"/>
   <text class="node" x="730" y="720">默认模型从目录里选</text>
   <text class="node2" x="730" y="754">配置的默认仍在目录 → 保留它和档位</text>
-  <text class="small" x="730" y="788">不在目录 → 同 provider 首个模型</text>
-  <text class="small" x="730" y="814">再否则 → 目录第一个模型</text>
-  <text class="small" x="730" y="846">都没有 → 明确报错，不硬发幽灵模型</text>
+  <text class="small" x="730" y="788">不在目录 → 同一 Provider 的首个模型</text>
+  <text class="small" x="730" y="814">仍没有 → 目录里的首个模型</text>
+  <text class="small" x="730" y="846">目录为空 → 明确报错，不发送未配置的模型</text>
 
   <path class="good" d="M990 795 H1032"/>
   <rect x="1040" y="680" width="460" height="230" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="4"/>
@@ -84,7 +84,7 @@
   <text class="small" x="1270" y="848">只改推理档位不会换模型</text>
   <text class="small" x="1270" y="880">Provider 与子代理列表一致</text>
 
-  <text class="smalll" x="112" y="950">另外：模型目录解析或 Provider 选择模型时，回退也只从目录里选；回退到别的模型时不会继续带上它不支持的推理档位。</text>
+  <text class="smalll" x="112" y="950">另外：列出模型或选择默认模型时，如果需要回退，也只从目录里选；回退到别的模型时不会继续带上它不支持的推理档位。</text>
 
   <rect x="60" y="1010" width="1480" height="300" rx="24" fill="#fff" stroke="#dce1e8" stroke-width="2"/>
   <text class="section" x="90" y="1060">结果与当前状态</text>
@@ -97,9 +97,9 @@
   <rect x="1120" y="1080" width="390" height="215" rx="16" fill="#fff8e8" stroke="#b58a2a" stroke-width="3"/>
   <text class="status" x="1315" y="1120">候选版本 0.4.2</text>
   <text class="status2" x="1315" y="1152">尚未合并，也未发布</text>
-  <text class="status2" x="1315" y="1180">等待维护者批准合并与发布</text>
+  <text class="status2" x="1315" y="1180">合并发布后可在 Paseo 更新插件</text>
   <text class="status3" x="1315" y="1216">已测：单元测试、真实 dsh 0.4.0-rc.1</text>
-  <text class="status3" x="1315" y="1238">隔离目录验证、Paseo 宿主测试</text>
-  <text class="status3" x="1315" y="1260">未测：真实 Desktop 界面、真实账号、</text>
-  <text class="status3" x="1315" y="1279">收费模型与手机端</text>
+  <text class="status3" x="1315" y="1238">隔离目录验证、Paseo 0.16.0/0.21.2</text>
+  <text class="status3" x="1315" y="1260">宿主测试；未测：真实 Desktop 界面、</text>
+  <text class="status3" x="1315" y="1282">真实账号、收费模型与手机端</text>
 </svg>
