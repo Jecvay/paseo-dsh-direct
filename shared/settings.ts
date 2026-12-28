@@ -7,6 +7,8 @@ export interface DshSettingsValues {
   profile?: string;
   /** Whole seconds as typed; blank keeps the launcher default. */
   startupTimeoutSeconds?: string;
+  /** Enable DSH Agent Teams for new sessions; unset follows the DSH profile default. */
+  agentTeamsDefault?: boolean;
 }
 
 export { DEFAULT_STARTUP_TIMEOUT_SECONDS, MAX_STARTUP_TIMEOUT_SECONDS } from "./startup-timeout.js";
@@ -31,6 +33,11 @@ export const DSH_SETTINGS = defineSettings({
      * edits every field as a string; the server parses it into milliseconds.
      */
     startupTimeoutSeconds: z.string().optional(),
+    /**
+     * Whether new Paseo sessions start with DSH Agent Teams enabled. Unset
+     * leaves the profile's own `agent-team` default in effect.
+     */
+    agentTeamsDefault: z.boolean().optional(),
   }),
 });
 

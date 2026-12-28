@@ -32,8 +32,9 @@ function fixture(
     | "configEditor"
     | "jobs"
     | "goals"
+    | "agentTeams"
     | "schedule"
-  > = {},
+  > & { throwAgentTeams?: boolean } = {},
   mcpServers?: McpServerHandles,
 ) {
   const listeners = new Map<keyof HostEvents, Array<(...args: any[]) => unknown>>();
@@ -130,6 +131,7 @@ function fixture(
     commands: options.commands,
     jobs: "jobs" in options ? options.jobs : { list: () => [] },
     goals: options.goals,
+    agentTeams: options.agentTeams,
     schedule: options.schedule,
     skills: options.skills,
     attachments: options.attachments,
@@ -140,7 +142,11 @@ function fixture(
     appExit: undefined,
   } satisfies HostServices;
   const ctx: HostContext = {
-    get: (name) => services[name],
+    get: (name) => {
+      if (name === "agentTeams" && options.throwAgentTeams)
+        throw new Error("service missing");
+      return services[name];
+    },
     on: (event, listener) => {
       const list = listeners.get(event) ?? [];
       list.push(listener as (...args: any[]) => unknown);
@@ -407,6 +413,80 @@ test("restores the native pending model and changes it through the running agent
   f.agent.model.select(model);
   const current = await f.bridge.handle("session.configure", { sessionId: opened.sessionId });
   assert.deepEqual(current.model, model);
+  await f.bridge.shutdown();
+});
+
+test("advertises Agent Teams support and applies teamMode on open and configure", async () => {
+  const calls: Array<{ id: string; enabled: boolean }> = [];
+  let enabled = false;
+  const f = fixture({
+    agentTeams: {
+      isEnabled: () => enabled,
+      setEnabled: async (agent, value) => {
+        calls.push({ id: String(agent.id), enabled: value });
+        enabled = value;
+      },
+    },
+  });
+  const initialized = await f.bridge.handle("bridge.initialize");
+  assert.equal(initialized.capabilities.teamMode, true);
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "teams", teamMode: true });
+  assert.equal(opened.teamMode, true);
+  assert.deepEqual(calls, [{ id: "teams", enabled: true }]);
+  const configured = await f.bridge.handle("session.configure", { sessionId: "teams", teamMode: false });
+  assert.equal(configured.teamMode, false);
+  assert.deepEqual(calls, [
+    { id: "teams", enabled: true },
+    { id: "teams", enabled: false },
+  ]);
+  await f.bridge.shutdown();
+});
+
+test("reports no Agent Teams capability and rejects teamMode without the service", async () => {
+  const f = fixture();
+  const initialized = await f.bridge.handle("bridge.initialize");
+  assert.equal(initialized.capabilities.teamMode, false);
+  await assert.rejects(
+    f.bridge.handle("session.open", { cwd: "/tmp", teamMode: true }),
+    /Agent Teams are unavailable in this profile/,
+  );
+  await assert.rejects(
+    f.bridge.handle("session.open", { cwd: "/tmp", teamMode: false }),
+    /Agent Teams are unavailable in this profile/,
+  );
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp" });
+  assert.equal("teamMode" in opened, false);
+  const { sessionId } = opened;
+  assert.equal("teamMode" in (await f.bridge.handle("session.configure", { sessionId })), false);
+  await assert.rejects(
+    f.bridge.handle("session.configure", { sessionId, teamMode: true }),
+    /Agent Teams are unavailable in this profile/,
+  );
+  await assert.rejects(
+    f.bridge.handle("session.configure", { sessionId, teamMode: false }),
+    /Agent Teams are unavailable in this profile/,
+  );
+  await assert.rejects(
+    f.bridge.handle("session.open", { cwd: "/tmp", teamMode: "yes" }),
+    /teamMode must be boolean/,
+  );
+  await assert.rejects(
+    f.bridge.handle("session.configure", { sessionId, teamMode: "yes" }),
+    /teamMode must be boolean/,
+  );
+  await f.bridge.shutdown();
+});
+
+test("treats a throwing Agent Teams lookup as unavailable", async () => {
+  const f = fixture({ throwAgentTeams: true });
+  const initialized = await f.bridge.handle("bridge.initialize");
+  assert.equal(initialized.capabilities.teamMode, false);
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "no-teams" });
+  assert.equal("teamMode" in opened, false);
+  await assert.rejects(
+    f.bridge.handle("session.configure", { sessionId: "no-teams", teamMode: true }),
+    /Agent Teams are unavailable in this profile/,
+  );
   await f.bridge.shutdown();
 });
 

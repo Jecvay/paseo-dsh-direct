@@ -41,7 +41,7 @@ Paseo 在 `status` 与 `connect` 请求里带 `launch`（`command`、`args`、`e
 3. `launch.command`，`launch.args` 排在 dsh 自己的参数（`--profile` 等）之前。
 4. `PATH` 里的 `dsh`。
 
-profile 的顺序是非空的 `PASEO_DSH_DIRECT_PROFILE`（未设置时用旧名 `PASEO_DSH_PROFILE`）、设置页里非空的 `profile`、生效的默认 profile（`paseo-dsh-direct`；早先版本的 web 模板 `paseo` 存在时沿用它）。`server/plugin-env.ts` 定义这两个变量名，`server/dsh-config.ts` 的 `mergeDshConfigured` 把环境变量和设置页合并成一份 `DshConfigured`（空串与纯空白都算未设置），`currentDshConfigured` 再用 `resolveDefaultProfile` 补上未指定的默认值，所以桥启动参数、目录缓存键和子代理设置 token 使用同一个 profile。默认值查找使用桥实际启动的那份环境（Paseo 解析出的 provider 环境）。会话的 `config.env` 可以传普通变量，但不能改 `DSH_HOME`、`PASEO_DSH_EXECUTABLE`、`PASEO_DSH_DIRECT_PROFILE` 或 `PASEO_DSH_PROFILE`，所以目录发现与会话桥始终使用同一个 home 和 profile。目录缓存键也包含生效的 `$DSH_HOME`，避免同一个 profile 名在不同 home 之间复用目录。`index.server.ts` 用 `server.registerSettings(DSH_SETTINGS)` 注册设置，并在每次起桥、`status()` 和计算目录缓存键时重新 `read()`，所以改动只作用于新会话与新的目录发现，已运行的桥不受影响。设置的状态为 `invalid` 或读取失败时按未设置处理，并向 stderr 写一行说明。
+profile 的顺序是非空的 `PASEO_DSH_DIRECT_PROFILE`（未设置时用旧名 `PASEO_DSH_PROFILE`）、设置页里非空的 `profile`、生效的默认 profile（`paseo-dsh-direct`；早先版本的 web 模板 `paseo` 存在时沿用它）。`server/plugin-env.ts` 定义这两个变量名，`server/dsh-config.ts` 的 `mergeDshConfigured` 把环境变量和设置页合并成一份 `DshConfigured`（空串与纯空白都算未设置），`currentDshConfigured` 再用 `resolveDefaultProfile` 补上未指定的默认值，所以桥启动参数、目录缓存键和子代理设置 token 使用同一个 profile。默认值查找使用桥实际启动的那份环境（Paseo 解析出的 provider 环境）。会话的 `config.env` 可以传普通变量，但不能改 `DSH_HOME`、`PASEO_DSH_EXECUTABLE`、`PASEO_DSH_DIRECT_PROFILE` 或 `PASEO_DSH_PROFILE`，所以目录发现与会话桥始终使用同一个 home 和 profile。目录缓存键也包含生效的 `$DSH_HOME`，避免同一个 profile 名在不同 home 之间复用目录。`index.server.ts` 用 `server.registerSettings(DSH_SETTINGS)` 注册设置，并在每次起桥、`status()` 和计算目录缓存键时重新 `read()`，所以改动只作用于新会话与新的目录发现，已运行的桥不受影响。设置的状态为 `invalid` 或读取失败时按未设置处理，并向 stderr 写一行说明。同一份合并结果还携带设置页的 `agentTeamsDefault`：Provider 在创建新会话时用它决定默认的 Agent Teams 状态；字段未设置时由 DSH profile 的 `agent-team` 默认值决定。
 
 `getCatalogCacheKey` 的键由范围（全局或工作区 `cwd`）、生效的启动命令加参数、生效的 profile 与 provider 环境的 `$DSH_HOME` 组成，因此改动 profile、可执行文件或 DSH home 后，新的目录发现不会复用旧结果。目录发现按 provider 环境计算，不使用某个会话的 `config.env`。
 
@@ -108,15 +108,15 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 
 | 请求 | 用途 |
 |---|---|
-| `bridge.initialize` | 确认桥接版本与能力，初始化未配置的子代理模型列表，读取模型和 preset 目录 |
+| `bridge.initialize` | 确认桥接版本与能力（含 profile 是否支持 `teamMode`），初始化未配置的子代理模型列表，读取模型和 preset 目录 |
 | `subagent.settings.read` | 读取原生子代理设置、模型目录及加载失败的提供方 |
 | `subagent.settings.save` | 校验草稿版本并原子保存子代理开关和模型列表 |
 | `session.list` | 查询原生持久会话摘要，支持 `cwd` 过滤、`query` 标题/ID 匹配与 `limit` 截断；标题折叠只作用于返回的行并按桥接进程缓存 |
 | `session.read` | 只读读取原生历史 |
-| `session.open` | 创建会话或通过 DSH 官方恢复接口接管会话 |
+| `session.open` | 创建会话或通过 DSH 官方恢复接口接管会话；新会话可带 `teamMode`，恢复会话沿用原生持久选择 |
 | `session.prompt` | 将用户输入（文字、图片、文件）交给对应 agent |
 | `session.steer` | 向活动回合补充引导输入；可带 `clientMessageId`，桥接据此把提交该输入的 `user/message` 与宿主已提交消息关联 |
-| `session.configure` | 修改当前会话的模型、preset、思考与权限选择 |
+| `session.configure` | 修改当前会话的模型、preset、思考、权限与 Agent Teams 选择 |
 | `session.rename` | 设置原生会话标题 |
 | `session.commands` | 列出会话可用的 DSH 命令与用户可调用技能 |
 | `session.command` | 通过 DSH 命令服务执行一条已注册命令 |
@@ -148,6 +148,7 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 - `compaction/start` 与 `compaction/end` 显示为同一张压缩卡片（进行中 → 完成），`compaction/summary` 提供被压缩的 token 数；由命令发起的压缩标记为手动，失败另显示错误通知。
 - Paseo 的 system prompt 在 agent `setup` 中以 agent 作用域的 `systemPrompt.section`（order 10100）追加；桥接按注册句柄核对正在执行的工具定义。确认服务器且能还原原始工具名的实时调用和审批附带 MCP 身份；恢复历史时沿用 DSH 记录的工具名。精确预批准在桥接审批钩子中生效；其他请求交给宿主裁决。
 - 计划模式以设置开关呈现（会话存在 `/plan` 命令时）：开关执行 DSH `/plan` 或 `/plan off`，开关状态跟随 `plan/mode` 事件，包括计划被批准后 DSH 自行退出。`exit_plan_mode` 的 `plan` 参数投影为原生 Markdown 计划工具卡，实时与历史回放使用同一映射。单个、非多选、正文非空且有两个不同有效选项的 `plan-review` 问题使用原生计划审批，正文通过 `input.plan`、`metadata.planText` 和计划 detail 传递，批准标签由 `intent.approve` 指定。Approve 与 Keep planning 分别回复 DSH 原批准选项与另一选项；明确中断、普通拒绝和未知动作取消问题。桥接使用 DSH 原生问答取消错误格式，使计划工具结束当前回合，不将取消当成工具故障再次调用模型。其他问题组保留普通问答 UI；原生计划卡不另加文字反馈输入框。
+- Agent Teams 以会话设置开关呈现（仅当桥接初始化声明 `capabilities.teamMode`，即 profile 挂载 `agentTeams` 服务时）：会话空闲时开关写入 `session.configure` 的 `teamMode`，桥接调用 `agentTeams.setEnabled` 写入原生 `team/mode` 事件，并随 `team/mode` 事件同步当前值。新会话的 `session.open` 携带 `teamMode`：显式设置优先，未设置时使用设置页 `agentTeamsDefault`（未设置则沿用 profile 的 `agent-team` 默认值）；恢复会话不转发存储值，直接读取原生会话的持久选择。profile 缺少 `agentTeams` 时能力为假、不显示会话开关，新建会话时 Provider 不下发 `teamMode`；直接发给桥接的 `teamMode` 配置请求由桥接拒绝。
 - 流式增量只携带本次新增文本与独立 item id，正文分片共用块级 `messageId`，由宿主的相邻合并拼接成同一条消息，避免重复传输累计全文。宿主把同一 id 的文本视为累计快照并按前缀切差额，非累计分片复用同一 id 会丢失重复缩进或相同前缀分片。定稿消息只补发流式尚未覆盖的尾部，并与流式分片共用 `messageId`。
   - `server/stream-coalescer.ts` 按会话桶做前沿直发 + 120 ms 窗口合并，根会话与子会话共用：`assistant_message` 按同 `messageId` 拼接、`reasoning` 按同块前缀拼接、`tool_call` 按 `callId` 只留最新状态，并把参数 JSON 解析延迟到 flush 时（`TimelineProjector.materializeToolCall`）。
   - 流结束、持久事件、状态切换、交互请求、子代理关联与会话关闭/故障前先强制排空对应会话的缓冲；未打开的子会话流只缓存在 `pendingEvents`，会话关闭或桥接失败时直接丢弃。

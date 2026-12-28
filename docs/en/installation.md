@@ -53,7 +53,7 @@ The default DSH profile is `paseo-dsh-direct`. A fresh install creates it from D
 
 To move an earlier `paseo` profile to the plugin's own name, run the commands where `DSH_HOME` matches the daemon (use `${DSH_HOME:-$HOME/.dsh}` when it is unset). If `$DSH_HOME/profiles/paseo-dsh-direct` does not exist, first run `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config`; `--from-default-profile` replaces and empties an existing target profile, so never run it against a directory that is already in use. If the plugin already created that profile, skip this step. Then copy `$DSH_HOME/profiles/paseo/cordis.patch.yml` into the new profile if the old profile has one, and reinstall any DSH plugins you had added with `dsh plugin --profile paseo add` into `dsh plugin --profile paseo-dsh-direct add`. Keep the old directory until the new profile works; it is your rollback.
 
-Through Paseo's native UI, the provider supports streamed text and reasoning, tool approvals, native plan review, tool-returned images, and user questions. It also supports subagent subsessions, MCP server passthrough, slash commands, usage and turn metrics, cancellation, and persistent session recovery.
+Through Paseo's native UI, the provider supports streamed text and reasoning, tool approvals, native plan review, tool-returned images, and user questions. It also supports subagent subsessions, native Agent Teams toggles, MCP server passthrough, slash commands, usage and turn metrics, cancellation, and persistent session recovery.
 
 ### Share model providers with other DSH profiles
 
@@ -69,7 +69,7 @@ Instead of copying, you can point the plugin's `Profile` setting or `PASEO_DSH_D
 
 ## Settings and environment variables
 
-Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Connection settings apply to newly started bridges; running sessions keep their existing `dsh`.
+Configure the plugin from its page under **Settings → Plugins** in Paseo (available across desktop, web, and mobile) or via daemon environment variables. An environment variable wins over the corresponding setting. Connection settings apply to newly started bridges; running sessions keep their existing `dsh`. Press **Save settings** in the **Agent Teams** section to save connection settings and the new-session Agent Teams default together.
 
 | Variable | Effect |
 |---|---|
@@ -102,6 +102,12 @@ Paseo `0.16.0`, `0.21.2` and `0.22.4` impose an outer `30`-second timeout on est
 Paseo stores connection settings per plugin ID (the installation record), under `plugin-settings/<plugin-id>/dsh.json`; the default installation uses `plugin-settings/paseo-dsh-direct/dsh.json`. Updating, reloading, disabling, or restarting the plugin keeps them. Paseo rejects installing a second source under an existing ID. To switch source, remove the existing installation first; removal deletes its settings. Note the `Startup timeout` you need before removing it, install the new source, then enter the value again. Installing under a new `--id` creates a separate installation with its own defaults and does not reuse the old value. Because removing the plugin is a Paseo lifecycle action, the plugin cannot migrate the deleted settings for you.
 
 Creating the default profile (`60`s), checking startup configuration (`20`s), and the subsequent initialization request (`bridge.initialize`, `30`s) keep separate deadlines. Longer ready waits can also delay connection close.
+
+### Agent Teams
+
+DSH's native Agent Teams mode adds the shared task board and Team policy prompt to a session. When the active DSH profile mounts the Agent Teams service, the provider shows an **Agent Teams** toggle in the session settings. Switching it while the session is idle writes the session's native `team/mode` selection, and the toggle follows `team/mode` events from any source. Profiles without the service hide the toggle and omit `teamMode` when opening a new session; stored team-mode choices are ignored there, and a direct `session.configure` team-mode request is rejected by the bridge.
+
+In the plugin settings page under **Agent Teams**, **Agent Teams for new sessions** offers three choices: **Follow DSH profile default** keeps the active profile's own `agent-team` default (`defaultEnabled` in the profile patch), **Enabled** turns Agent Teams on for new Paseo sessions, and **Disabled** turns it off. Press **Save settings** in the same section to apply the choice. The setting stays unset until you save a choice. Resumed sessions keep their persisted native selection, and each open session can still toggle Agent Teams individually while idle.
 
 ### Subagent models
 

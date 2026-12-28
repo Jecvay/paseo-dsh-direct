@@ -199,3 +199,12 @@ describe("startup timeout", () => {
     assert.ok(!lines[0]!.includes("nope"), "diagnostics must not echo invalid setting text");
   });
 });
+
+describe("Agent Teams default", () => {
+  it("merges the settings-screen boolean and leaves it unset when absent", () => {
+    assert.equal(mergeDshConfigured({}, { agentTeamsDefault: true }).agentTeamsDefault, true);
+    assert.equal(mergeDshConfigured({}, { agentTeamsDefault: false }).agentTeamsDefault, false);
+    assert.equal(mergeDshConfigured({}, { profile: "p" }).agentTeamsDefault, undefined);
+    assert.equal(mergeDshConfigured({}, undefined).agentTeamsDefault, undefined);
+  });
+});
