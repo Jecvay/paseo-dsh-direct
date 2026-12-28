@@ -891,7 +891,9 @@ async function openSession(
     session = {
       paseoId: input.sessionId,
       nativeId: opened.sessionId,
-      config: input.config,
+      config: selection
+        ? { ...input.config, thinkingOption: selection.reasoningEffort }
+        : input.config,
       open: opened,
       bridge,
       releaseBridgeListeners: [],
@@ -1234,7 +1236,9 @@ async function configureSession(
     ...(permissionPreset ? { permissionPreset } : {}),
     ...(typeof teamMode === "boolean" ? { teamMode } : {}),
   });
-  session.config = next;
+  session.config = selection
+    ? { ...next, thinkingOption: selection.reasoningEffort }
+    : next;
   session.open = {
     ...session.open,
     model: configured.model,

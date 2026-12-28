@@ -2806,7 +2806,8 @@ describe("dsh provider model catalog and fallback", () => {
     bridge.initialized.catalog.defaultModel = { provider: "account", model: "chat" };
     const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
     const connection = await provider.connect({ versions: [1], capabilities: ["session.configure"] });
-    connection.onEvent(() => {});
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
     await connection.send({
       type: "session.open",
       requestId: "open-fallback",
@@ -2827,6 +2828,11 @@ describe("dsh provider model catalog and fallback", () => {
       (bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown }).model,
       { provider: "account", model: "chat" },
     );
+    const openedConfig = events.findLast((event) => event.type === "session.config");
+    assert.equal(
+      openedConfig?.type === "session.config" ? openedConfig.config.thinkingOption : undefined,
+      undefined,
+    );
     await connection.send({
       type: "session.configure",
       requestId: "cfg-fallback",
@@ -2837,6 +2843,11 @@ describe("dsh provider model catalog and fallback", () => {
     assert.deepEqual(
       (bridge.calls.find((call) => call.method === "session.configure")?.params as { model?: unknown }).model,
       { provider: "account", model: "chat" },
+    );
+    const configured = events.findLast((event) => event.type === "session.config");
+    assert.equal(
+      configured?.type === "session.config" ? configured.config.thinkingOption : undefined,
+      undefined,
     );
 
     await connection.send({
