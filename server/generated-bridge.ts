@@ -544,6 +544,15 @@ function selection(input) {
     ...typeof value.reasoningEffort === "string" ? { reasoningEffort: value.reasoningEffort } : {}
   };
 }
+function resolveDefaultModel(models, configured) {
+  if (configured && models.some(
+    (model) => model.provider === configured.provider && model.model === configured.model
+  )) {
+    return configured;
+  }
+  const fallback = (configured && models.find((model) => model.provider === configured.provider)) ?? models[0];
+  return fallback ? { provider: fallback.provider, model: fallback.model } : void 0;
+}
 var REQUIRED_HOST_SURFACE = {
   agents: ["get", "create", "resume"],
   sessionQuery: ["listSessions", "readSession", "observeSession"],
@@ -814,6 +823,8 @@ var BridgeService = class {
   titles = /* @__PURE__ */ new Map();
   stopping = false;
   stopTask;
+  /** Set once catalog() finishes, so an empty catalog is distinct from "not built yet". */
+  catalogDefault;
   subagentSettings;
   subagentSettingsInitializationError;
   subagentRuns = new SubagentRunTracker();
@@ -1209,7 +1220,7 @@ var BridgeService = class {
     const presets = this.ctx.get("agentPresets");
     const permission = this.ctx.get("permissionPresets");
     const models = [];
-    const defaultModel = selection(
+    const configuredDefault = selection(
       this.ctx.get("agentDefaultModel")?.currentSelection()
     );
     for (const provider of llm.listProviders()) {
@@ -1232,19 +1243,11 @@ var BridgeService = class {
       } catch {
       }
     }
-    if (defaultModel && !models.some(
-      (model) => model.provider === defaultModel.provider && model.model === defaultModel.model
-    )) {
-      models.push({
-        id: \`\${defaultModel.provider}/\${defaultModel.model}\`,
-        ...defaultModel,
-        name: defaultModel.model,
-        providerName: defaultModel.provider
-      });
-    }
-    return {
+    const presetsList = await presets.list();
+    const defaultModel = resolveDefaultModel(models, configuredDefault);
+    const result = {
       models,
-      presets: (await presets.list()).filter((preset) => !preset.broken).map((preset) => ({
+      presets: presetsList.filter((preset) => !preset.broken).map((preset) => ({
         id: preset.id,
         name: preset.name,
         description: preset.description
@@ -1263,6 +1266,8 @@ var BridgeService = class {
         defaultPermissionPreset: permission.defaultPreset
       } : {}
     };
+    this.catalogDefault = { ...defaultModel ? { model: defaultModel } : {} };
+    return result;
   }
   async handle(method, input = {}) {
     if (this.stopping && method !== "bridge.shutdown")
@@ -1682,8 +1687,12 @@ var BridgeService = class {
         throw new Error("A resumed session must retain its recorded preset");
     }
     const preset = await presets.resolve(savedPreset ?? params.preset);
-    const model = selection(params.model) ?? savedModel ?? selection(this.ctx.get("agentDefaultModel")?.currentSelection());
-    if (!model) throw new Error("Profile has no configured default model");
+    const model = selection(params.model) ?? savedModel ?? (this.catalogDefault ? this.catalogDefault.model : (await this.catalog()).defaultModel);
+    if (!model) {
+      throw new Error(
+        "Profile has no available model; configure a model provider in the active DSH profile"
+      );
+    }
     const setup = async (agentCtx) => {
       this.subagentRuns.observeRootScope(id, agentCtx);
       this.helpers?.installModelSelection(agentCtx);

@@ -97,7 +97,7 @@ class FakeBridge implements DshBridge {
       return {
         sessionId: open.sessionId ?? "native-new",
         cwd: open.cwd,
-        model: this.initialized.catalog.defaultModel,
+        model: open.model ?? this.initialized.catalog.defaultModel,
         preset: "default",
         permissionPreset: open.permissionPreset ?? "read-only",
         ...(this.initialized.capabilities.teamMode && !this.omitTeamModeResult
@@ -2767,6 +2767,197 @@ describe("plan review permissions", () => {
       } finally { await connection.close(); }
     });
   }
+});
+
+describe("dsh provider model catalog and fallback", () => {
+  it("maps listed catalog models and the advertised default id", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [{
+      id: "account/chat",
+      provider: "account",
+      model: "chat",
+      name: "Chat",
+      providerName: "Account",
+    }];
+    bridge.initialized.catalog.defaultModel = { provider: "account", model: "chat" };
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({ versions: [1], capabilities: [] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({ type: "catalog", requestId: "cat-1" });
+    await tick();
+    const catalog = events.find((event) => event.type === "catalog" && event.requestId === "cat-1");
+    assert.ok(catalog?.type === "catalog");
+    assert.deepEqual(catalog.catalog.models.map((model) => model.id), ["account/chat"]);
+    assert.equal(catalog.catalog.defaultModel, "account/chat");
+    await connection.close();
+  });
+
+  it("falls back to an advertised model and drops an unsupported effort for unknown ids", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [{
+      id: "account/chat",
+      provider: "account",
+      model: "chat",
+      name: "Chat",
+      providerName: "Account",
+      reasoningEfforts: [{ id: "low", name: "Low" }],
+    }];
+    bridge.initialized.catalog.defaultModel = { provider: "account", model: "chat" };
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({ versions: [1], capabilities: ["session.configure"] });
+    connection.onEvent(() => {});
+    await connection.send({
+      type: "session.open",
+      requestId: "open-fallback",
+      sessionId: "paseo-1",
+      config: {
+        cwd: "/repo",
+        env: {},
+        mcpServers: {},
+        settings: {},
+        persist: true,
+        model: "ghost/old",
+        thinkingOption: "high",
+      },
+      history: "skip",
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown }).model,
+      { provider: "account", model: "chat" },
+    );
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-fallback",
+      sessionId: "paseo-1",
+      changes: { model: "ghost/old", thinkingOption: "high" },
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.find((call) => call.method === "session.configure")?.params as { model?: unknown }).model,
+      { provider: "account", model: "chat" },
+    );
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-supported",
+      sessionId: "paseo-1",
+      changes: { model: "account/chat", thinkingOption: "low" },
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.filter((call) => call.method === "session.configure").at(-1)?.params as { model?: unknown }).model,
+      { provider: "account", model: "chat", reasoningEffort: "low" },
+    );
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-fallback-supported",
+      sessionId: "paseo-1",
+      changes: { model: "ghost/old", thinkingOption: "low" },
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.filter((call) => call.method === "session.configure").at(-1)?.params as { model?: unknown }).model,
+      { provider: "account", model: "chat", reasoningEffort: "low" },
+    );
+    await connection.close();
+  });
+
+  it("keeps the advertised default model's configured reasoning effort", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [{
+      id: "account/small",
+      provider: "account",
+      model: "small",
+      name: "Small",
+      providerName: "Account",
+      reasoningEfforts: [{ id: "high", name: "High" }],
+    }];
+    bridge.initialized.catalog.defaultModel = { provider: "account", model: "small", reasoningEffort: "high" };
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({ versions: [1], capabilities: [] });
+    connection.onEvent(() => {});
+    await connection.send({
+      type: "session.open",
+      requestId: "open-default-effort",
+      sessionId: "paseo-1",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown }).model,
+      { provider: "account", model: "small", reasoningEffort: "high" },
+    );
+    await connection.close();
+  });
+
+  it("preserves an unlisted resumed model when changing only its reasoning effort", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [{
+      id: "account/chat",
+      provider: "account",
+      model: "chat",
+      name: "Chat",
+      providerName: "Account",
+    }];
+    bridge.initialized.catalog.defaultModel = { provider: "legacy", model: "retired" };
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-resumed",
+      sessionId: "paseo-1",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true, model: "account/chat" },
+      persistence: { version: 1, data: { dshSessionId: "native-old" } },
+      history: "replay",
+    });
+    await tick();
+    await tick();
+    const opened = events.find((event) => event.type === "session.opened");
+    assert.ok(opened?.type === "session.opened");
+    const config = events.findLast((event) => event.type === "session.config");
+    assert.equal(config?.type === "session.config" ? config.config.model : undefined, "legacy/retired");
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-effort",
+      sessionId: "paseo-1",
+      changes: { thinkingOption: "low" },
+    });
+    await tick();
+    assert.deepEqual(bridge.calls.find((call) => call.method === "session.configure")?.params, {
+      sessionId: "native-old",
+      model: { provider: "legacy", model: "retired", reasoningEffort: "low" },
+    });
+    await connection.close();
+  });
+
+  it("does not send an unlisted default model when the advertised catalog is empty", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [];
+    bridge.initialized.catalog.defaultModel = { provider: "ghost", model: "ghost-model" };
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({ versions: [1], capabilities: [] });
+    connection.onEvent(() => {});
+    await connection.send({
+      type: "session.open",
+      requestId: "open-empty",
+      sessionId: "paseo-empty",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: false },
+      history: "skip",
+    });
+    await tick();
+    const params = bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown };
+    assert.equal(params.model, undefined);
+    assert.equal("model" in params, false);
+    await connection.close();
+  });
 });
 
 describe("dsh catalog cache key", () => {

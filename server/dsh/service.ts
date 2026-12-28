@@ -105,6 +105,36 @@ function selection(input: unknown): ModelSelection | undefined {
       : {}),
   };
 }
+
+/**
+ * Choose the default model Paseo should offer from the models DSH actually
+ * advertises. The configured default is only kept when DSH still lists it;
+ * otherwise prefer another model from the same provider, then the first
+ * advertised model. A configured reasoning effort only belongs to the exact
+ * configured model, never to a fallback.
+ */
+function resolveDefaultModel(
+  models: BridgeCatalog["models"],
+  configured: ModelSelection | undefined,
+): ModelSelection | undefined {
+  if (
+    configured &&
+    models.some(
+      (model) =>
+        model.provider === configured.provider &&
+        model.model === configured.model,
+    )
+  ) {
+    return configured;
+  }
+  const fallback =
+    (configured &&
+      models.find((model) => model.provider === configured.provider)) ??
+    models[0];
+  return fallback
+    ? { provider: fallback.provider, model: fallback.model }
+    : undefined;
+}
 /** Host services and methods every bridge method relies on; `service` alone means the service itself. */
 const REQUIRED_HOST_SURFACE = {
   agents: ["get", "create", "resume"],
@@ -172,6 +202,8 @@ export class BridgeService {
   private readonly titles = new Map<string, string>();
   private stopping = false;
   private stopTask?: Promise<{}>;
+  /** Set once catalog() finishes, so an empty catalog is distinct from "not built yet". */
+  private catalogDefault?: { model?: ModelSelection };
   private readonly subagentSettings: SubagentSettings;
   private subagentSettingsInitializationError?: Error;
   private readonly subagentRuns = new SubagentRunTracker();
@@ -952,7 +984,7 @@ export class BridgeService {
     const presets = this.ctx.get("agentPresets");
     const permission = this.ctx.get("permissionPresets");
     const models: BridgeCatalog["models"] = [];
-    const defaultModel = selection(
+    const configuredDefault = selection(
       this.ctx.get("agentDefaultModel")?.currentSelection(),
     );
     for (const provider of llm.listProviders()) {
@@ -979,24 +1011,11 @@ export class BridgeService {
         /* One unconfigured provider must not hide the other configured routes. */
       }
     }
-    if (
-      defaultModel &&
-      !models.some(
-        (model) =>
-          model.provider === defaultModel.provider &&
-          model.model === defaultModel.model,
-      )
-    ) {
-      models.push({
-        id: `${defaultModel.provider}/${defaultModel.model}`,
-        ...defaultModel,
-        name: defaultModel.model,
-        providerName: defaultModel.provider,
-      });
-    }
-    return {
+    const presetsList = await presets.list();
+    const defaultModel = resolveDefaultModel(models, configuredDefault);
+    const result: BridgeCatalog = {
       models,
-      presets: (await presets.list())
+      presets: presetsList
         .filter((preset) => !preset.broken)
         .map((preset) => ({
           id: preset.id,
@@ -1021,6 +1040,8 @@ export class BridgeService {
           }
         : {}),
     };
+    this.catalogDefault = { ...(defaultModel ? { model: defaultModel } : {}) };
+    return result;
   }
 
   async handle<K extends keyof BridgeMethods>(
@@ -1527,8 +1548,14 @@ export class BridgeService {
     const model =
       selection(params.model) ??
       savedModel ??
-      selection(this.ctx.get("agentDefaultModel")?.currentSelection());
-    if (!model) throw new Error("Profile has no configured default model");
+      (this.catalogDefault
+        ? this.catalogDefault.model
+        : (await this.catalog()).defaultModel);
+    if (!model) {
+      throw new Error(
+        "Profile has no available model; configure a model provider in the active DSH profile",
+      );
+    }
     const setup = async (agentCtx: HostContext) => {
       this.subagentRuns.observeRootScope(id, agentCtx);
       this.helpers?.installModelSelection(agentCtx);

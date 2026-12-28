@@ -34,6 +34,8 @@ function fixture(
     | "goals"
     | "agentTeams"
     | "schedule"
+    | "llm"
+    | "agentDefaultModel"
   > & { throwAgentTeams?: boolean } = {},
   mcpServers?: McpServerHandles,
 ) {
@@ -117,14 +119,14 @@ function fixture(
       select: async () => "standard",
       defaultId: "standard",
     },
-    llm: {
+    llm: options.llm ?? {
       listProviders: () => [{ id: "broken" }, { id: "configured" }],
       listModels: async (provider: string) => {
         if (provider === "broken") throw new Error("No credential");
         return [{ id: "test" }];
       },
     },
-    agentDefaultModel: { currentSelection: () => models },
+    agentDefaultModel: options.agentDefaultModel ?? { currentSelection: () => models },
     sessionProjections: options.sessionProjections,
     approval: {},
     permissionPresets: undefined,
@@ -195,6 +197,145 @@ test("one unavailable model provider does not prevent profile initialization", a
   const result = await f.bridge.handle("bridge.initialize");
   assert.equal(result.catalog.models.length, 1);
   assert.equal(result.catalog.models[0]?.provider, "configured");
+  await f.bridge.shutdown();
+});
+
+test("catalog omits an unadvertised default model and opens new sessions on an advertised one", async () => {
+  const f = fixture({
+    llm: {
+      listProviders: () => [{ id: "deepseek-official" }, { id: "deepseek-account", name: "DeepSeek Account" }],
+      listModels: async (provider) => provider === "deepseek-account"
+        ? [{ id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" }, { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" }]
+        : [],
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: "deepseek-official", model: "deepseek-flash" }) },
+  });
+  const result = await f.bridge.handle("bridge.initialize");
+  assert.deepEqual(result.catalog.models.map((model) => model.id), [
+    "deepseek-account/deepseek-v4-pro",
+    "deepseek-account/deepseek-v4.1-flash",
+  ]);
+  assert.deepEqual(result.catalog.defaultModel, { provider: "deepseek-account", model: "deepseek-v4-pro" });
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "account-default" });
+  assert.deepEqual(opened.model, { provider: "deepseek-account", model: "deepseek-v4-pro" });
+  await f.bridge.shutdown();
+});
+
+test("catalog keeps an advertised configured default and its reasoning effort", async () => {
+  const f = fixture({
+    llm: {
+      listProviders: () => [{ id: "account" }],
+      listModels: async () => [{ id: "large" }, { id: "small" }],
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: "account", model: "small", reasoningEffort: "high" }) },
+  });
+  const result = await f.bridge.handle("bridge.initialize");
+  assert.deepEqual(result.catalog.defaultModel, { provider: "account", model: "small", reasoningEffort: "high" });
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "configured-default" });
+  assert.deepEqual(opened.model, { provider: "account", model: "small", reasoningEffort: "high" });
+  await f.bridge.shutdown();
+});
+
+test("catalog prefers another model from the configured provider and drops its old effort", async () => {
+  const f = fixture({
+    llm: {
+      listProviders: () => [{ id: "account" }, { id: "kimi-platform" }],
+      listModels: async (provider) => provider === "kimi-platform"
+        ? [{ id: "kimi-k2-6" }, { id: "kimi-k2-7" }]
+        : [{ id: "deepseek-v4-pro" }],
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: "kimi-platform", model: "removed", reasoningEffort: "high" }) },
+  });
+  const result = await f.bridge.handle("bridge.initialize");
+  assert.deepEqual(result.catalog.defaultModel, { provider: "kimi-platform", model: "kimi-k2-6" });
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "same-provider-fallback" });
+  assert.deepEqual(opened.model, { provider: "kimi-platform", model: "kimi-k2-6" });
+  await f.bridge.shutdown();
+});
+
+test("empty advertised catalog has no default and rejects a new session", async () => {
+  const f = fixture({
+    llm: {
+      listProviders: () => [{ id: "deepseek-official" }],
+      listModels: async () => [],
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: "deepseek-official", model: "deepseek-flash" }) },
+  });
+  const result = await f.bridge.handle("bridge.initialize");
+  assert.deepEqual(result.catalog.models, []);
+  assert.equal(result.catalog.defaultModel, undefined);
+  await assert.rejects(
+    f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "no-model" }),
+    /no available model/,
+  );
+  await f.bridge.shutdown();
+});
+
+test("session.open resolves the catalog default without a prior bridge.initialize", async () => {
+  const f = fixture({
+    llm: {
+      listProviders: () => [{ id: "account" }],
+      listModels: async () => [{ id: "chat-a" }, { id: "chat-b" }],
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: "ghost", model: "ghost-model" }) },
+  });
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "before-initialize" });
+  assert.deepEqual(opened.model, { provider: "account", model: "chat-a" });
+  await f.bridge.shutdown();
+});
+
+test("an explicit session model does not build the catalog before bridge.initialize", async () => {
+  let listModelsCalls = 0;
+  const f = fixture({
+    llm: {
+      listProviders: () => [{ id: "account" }],
+      listModels: async () => {
+        listModelsCalls += 1;
+        return [];
+      },
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: "ghost", model: "ghost-model" }) },
+  });
+  const explicit = { provider: "custom", model: "chosen" };
+  const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "explicit", model: explicit });
+  assert.deepEqual(opened.model, explicit);
+  assert.equal(listModelsCalls, 0);
+  await f.bridge.shutdown();
+});
+
+test("resume preserves an unadvertised saved model and falls back to the catalog default only when absent", async () => {
+  const saved = { provider: "legacy", model: "retired" };
+  let projection: { values?: { modelSelection?: { next?: typeof saved } } } = {
+    values: { modelSelection: { next: saved } },
+  };
+  let listModelsCalls = 0;
+  const f = fixture({
+    llm: {
+      listProviders: () => [{ id: "account" }],
+      listModels: async () => {
+        listModelsCalls += 1;
+        return [{ id: "chat-a" }];
+      },
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: "ghost", model: "ghost-model" }) },
+    sessionQuery: {
+      listSessions: async () => [],
+      readSession: async () => { throw new Error("restoring a model should not reread the entire log"); },
+      observeSession: async () => ({
+        projections: projection,
+        [Symbol.dispose]: () => undefined,
+      }),
+    },
+  });
+  const agents = f.ctx.get("agents");
+  agents.resume = options => agents.create({ ...options, sessionId: options.resumeSessionId });
+  const resumed = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "stored", resume: true });
+  assert.deepEqual(resumed.model, saved);
+  assert.equal(listModelsCalls, 0);
+  projection = {};
+  const fallback = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "stored-no-model", resume: true });
+  assert.deepEqual(fallback.model, { provider: "account", model: "chat-a" });
+  assert.equal(listModelsCalls, 1);
   await f.bridge.shutdown();
 });
 

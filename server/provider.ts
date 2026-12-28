@@ -1203,9 +1203,18 @@ async function configureSession(
   };
   const modelChanged =
     input.changes.model !== undefined || input.changes.thinkingOption !== undefined;
-  const selection = modelChanged
-    ? selectModel(source, next.model, next.thinkingOption)
-    : undefined;
+  let selection: ModelSelection | undefined;
+  if (modelChanged) {
+    const current = session.open.model;
+    selection =
+      input.changes.model === undefined && current && !findModel(source, current)
+        ? {
+            provider: current.provider,
+            model: current.model,
+            ...(next.thinkingOption ? { reasoningEffort: next.thinkingOption } : {}),
+          }
+        : selectModel(source, next.model, next.thinkingOption);
+  }
   const preset = input.changes.mode === null
     ? source.defaultPreset
     : input.changes.mode;
@@ -2027,12 +2036,7 @@ function buildCatalog(source: BridgeCatalog): ProviderCatalog {
       label: preset.name ?? preset.id,
       description: preset.description,
     })),
-    defaultModel: source.models.find(
-      (model) =>
-        source.defaultModel &&
-        model.provider === source.defaultModel.provider &&
-        model.model === source.defaultModel.model,
-    )?.id,
+    defaultModel: findModel(source, source.defaultModel)?.id,
     defaultMode: source.defaultPreset,
   };
 }
@@ -2098,13 +2102,17 @@ function configState(session: SessionState, source: BridgeCatalog): ProviderConf
   };
 }
 
-function modelId(source: BridgeCatalog, selection?: ModelSelection): string | undefined {
+function findModel(source: BridgeCatalog, selection: ModelSelection | undefined) {
+  if (!selection) return undefined;
   return source.models.find(
     (model) =>
-      selection &&
-      model.provider === selection.provider &&
-      model.model === selection.model,
-  )?.id;
+      model.provider === selection.provider && model.model === selection.model,
+  );
+}
+
+function modelId(source: BridgeCatalog, selection?: ModelSelection): string | undefined {
+  if (!selection) return undefined;
+  return findModel(source, selection)?.id ?? `${selection.provider}/${selection.model}`;
 }
 
 function validateSettings(settings: Readonly<Record<string, unknown>> | undefined): void {
@@ -2152,11 +2160,29 @@ function selectModel(
   modelId?: string,
   reasoningEffort?: string,
 ): ModelSelection | undefined {
-  const model = source.models.find((candidate) => candidate.id === modelId);
-  const base = model
-    ? { provider: model.provider, model: model.model }
-    : source.defaultModel;
-  return base ? { ...base, ...(reasoningEffort ? { reasoningEffort } : {}) } : undefined;
+  const requested = source.models.find((candidate) => candidate.id === modelId);
+  const advertisedDefault = findModel(source, source.defaultModel);
+  const chosen = requested ?? advertisedDefault ?? source.models[0];
+  if (!chosen) return undefined;
+  const supportedEffort =
+    reasoningEffort &&
+    chosen.reasoningEfforts?.some((option) => option.id === reasoningEffort)
+      ? reasoningEffort
+      : undefined;
+  const configuredDefaultEffort =
+    advertisedDefault && chosen === advertisedDefault
+      ? source.defaultModel?.reasoningEffort
+      : undefined;
+  const effort = requested
+    ? reasoningEffort
+    : supportedEffort
+      ? reasoningEffort
+      : configuredDefaultEffort;
+  return {
+    provider: chosen.provider,
+    model: chosen.model,
+    ...(effort ? { reasoningEffort: effort } : {}),
+  };
 }
 
 // DSH's built-in exit_plan_mode submits one binary review. More complex

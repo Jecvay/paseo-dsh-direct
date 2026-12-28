@@ -20,7 +20,7 @@ Linux Daemon 已验证 dsh `0.4.0-rc.1` 搭配 Paseo `0.16.0`、`0.21.2` 和 `0.
 
 插件握手使用自己的 `protocolVersion: 1`。DSH 的内部服务契约由当前验证版本确定；缺少所需服务或方法、无法加载 profile、会话被占用时，操作应报告错误。
 
-模型、provider 路由和 preset id 从实际 profile 查询，不把示例名称写死为所有用户通用的模型列表。DSH 各 profile 的模型配置互相隔离，复用 DSH Desktop 或其它 profile 的第三方模型需要按[运行配置](plugin-guide.md#复用其它-profile-的第三方模型)合并配置或指定 profile。复用 DSH 的共享凭证存储与当前 profile 的配置；环境变量由宿主传入，不复制进插件源码。
+模型、provider 路由和 preset id 从实际 profile 查询，不把示例名称写死为所有用户通用的模型列表；Provider 页面只列出该 profile 模型目录实际返回的模型，未配置的默认模型不会出现在列表中，新会话也从该目录选默认模型。DSH 各 profile 的模型配置互相隔离，复用 DSH Desktop 或其它 profile 的第三方模型需要按[运行配置](plugin-guide.md#复用其它-profile-的第三方模型)合并配置或指定 profile。复用 DSH 的共享凭证存储与当前 profile 的配置；环境变量由宿主传入，不复制进插件源码。
 
 DSH 的界面扩展不会自动变成 Paseo 界面，具体范围见 [客户端呈现](client-architecture.md)。
 

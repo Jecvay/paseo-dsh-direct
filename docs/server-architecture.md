@@ -139,7 +139,7 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 
 ## Paseo 呈现契约
 
-- 模型和 preset 目录通过 Paseo `catalog` 提供；已提交的选择通过 `session.config` 回传。
+- 模型和 preset 目录通过 Paseo `catalog` 提供；模型只列出当前 profile 的 DSH `llm.listModels()` 实际返回的项，不补入未配置的默认模型。默认模型同样从可用目录中选择：配置的默认仍在目录中时保留它，否则优先同 provider 的第一个可用模型，再否则取目录第一个模型；新会话不发送目录外的模型，恢复会话沿用 DSH 记录的原生模型。已提交的选择通过 `session.config` 回传。
 - 用户消息与 `session.prompt_result` 回填同一个 `clientMessageId`，以合并客户端乐观输入。
 - 工作中补充的输入（`session.steer`）也回填 `clientMessageId`：宿主先记录一条已提交消息，桥接在自己分配的消息 UUID 对应的原生 `user/message` 提交时于通知信封附上该 ID，两者合并为一条并保留原生 `messageId`，不产生第二条气泡。
 - 桥接在 `agent.steer` 之前登记该关联，因此原生事件早于 RPC 回执也能命中。排队后被 DSH 丢弃的输入不产生原生消息，其关联在 DSH 的 `agent/inbox/discarded` 通知或会话关闭时清除。关联只随桥接存活、不写入 DSH 会话；历史回放只含原生 ID，因此从历史重建的时间线每条输入仍只有一行。

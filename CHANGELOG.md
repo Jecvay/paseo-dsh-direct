@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+- Keep only models the active DSH profile's catalog returns in Paseo's provider list. An unconfigured DSH default model is no longer added to the catalog, so an account-only profile no longer shows an extra `deepseek-official` model without an API key; the provider page and subagent model settings now agree.
+- New sessions use an available catalog model when the profile's configured default is unavailable, instead of forwarding the unavailable model to DSH. Resumed sessions keep DSH's recorded model and thinking effort.
+- Update from Settings → Plugins to 0.4.2 and reload; no Paseo minimum version change. Third-party providers configured in another DSH profile still need their model entries merged into the active profile as described in the installation guide.
+
 ## 0.4.1
 
 - Add DSH Agent Teams controls. When the active DSH profile mounts the Agent Teams service, open sessions can enable or disable DSH Agent Teams from Paseo session settings while idle, and the control follows changes made in DSH. Plugin settings under **Agent Teams** choose whether new sessions follow the DSH profile's own default, enable Agent Teams, or disable it; resumed sessions keep DSH's saved choice.
