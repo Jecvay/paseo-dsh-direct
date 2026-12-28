@@ -35,9 +35,9 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/126
 
 冲突裁决：社区有自动合并或直接复用 `desktop` profile 的方案，但本项目已有“不自动改写用户 profile、不启动保留 profile”的决定，且报告者可直接按既有文档合并配置；本次只修插件的模型目录/默认模型缺陷，不把自动导入并入这次修复。
 
-## 提案
+## 实现
 
-### 改什么，数据如何流动
+### 改了什么，数据如何流动
 
 通俗地说：目录里只放当前 profile 真能用的模型；新会话要选默认模型时，先从这些可用模型里选，不再去拿配置里那个可能没配好的默认值。
 
@@ -52,13 +52,13 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/126
    - 用真实 DSH 0.4.0-rc.1 在临时 `DSH_HOME` 复核无凭据、账号/自定义 provider 配置后的目录与打开会话行为。
 6. **文档与版本材料**：先用 `npm version 0.4.2 --no-git-tag-version` 同步 `package.json` 与 `package-lock.json`，再运行 `npm run build` 同时生成 `server/generated-bridge.ts` 与 `server/generated-version.ts`，并跑 `verify:generated`。`CHANGELOG.md` 顶部增加 0.4.2 面向用户的说明（不再显示未配置的默认模型，新会话会落到可用模型；第三方模型仍需按已有文档合并配置）；`docs/server-architecture.md` 补充模型目录只列目录实际返回模型、默认模型从目录解析的当前事实，`docs/compatibility.md` 与 `docs/en/compatibility.md` 同步说明 Provider 列表行为。不修改“不自动改写 profile”的既有文档边界。
 
-### 施工顺序
+### 落地记录
 
-1. 写本方案并请独立 subagent 审查可执行性与可读性。
-2. 修改 `server/dsh/service.ts`、`server/provider.ts` 与测试，生成桥接文件。
-3. 四路 simplify 与独立 code review，落实修复并重跑测试。
-4. 用隔离 DSH home 的真实 dsh 0.4.0-rc.1 与 Paseo 宿主 E2E 验证目录/新会话/恢复行为。
-5. 生成 SVG 图解与面向报告者的 issue 评论，提交并推送候选分支、开 PR（正文用 Refs #126，不写自动关单），等待必要 CI 后向本人请求合并与发布决定。
+1. 方案经独立 subagent 审阅，并按其意见把默认模型解析抽成纯函数、避免 `session.open` 无条件构建目录、明确空目录早期错误与推理档位过滤规则。
+2. 完成 `server/dsh/service.ts`、`server/provider.ts` 与对应单测，重新生成 `server/generated-bridge.ts`、`server/generated-version.ts` 并更新文档、changelog 与 0.4.2 版本号。
+3. 四路 simplify 以代码、文档/测试、仓库约定、边界回归四个角度审查候选；落实了延迟目录解析、目录缓存只在完整构建后写入、`findModel` 复用、默认模型配置档位保留、回退档位过滤、恢复目录外模型在 Provider 配置与只改档位时的保留、测试夹具合并与文档措辞收窄。独立 code review 无阻断问题，随后复查了“会话配置记录实际应用档位”的小修复并通过。
+4. 在隔离 `DSH_HOME` 用真实 dsh 0.4.0-rc.1 验证目录行为，运行 Paseo 0.16.0、0.21.2 宿主 E2E、全量单测和全部门禁。
+5. 图解纳入候选，推送候选分支后开 PR（正文用 `Refs #126`，不写自动关单），向本人请求对当前完整候选的合并与发布批准。
 
 ### 兼容与回退
 
@@ -75,12 +75,13 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/126
 - **把插件默认 profile 指到 `desktop`**：DSH CLI 明确拒绝保留的 `desktop` profile，且会与 Desktop 竞争 profile 所有权。不采用。
 - **在插件里修改 Kimi/Moonshot 端点或密钥读取**：属于 DSH/pi-ai 的 provider 配置，插件不读密钥、不改端点。不采用。
 
-## 怎么算做完
+## 验证结果
 
-- 单元测试覆盖上述目录与默认模型场景（含未初始化直接开会话、恢复会话有/无 `savedModel`、新会话与 `configure` 的目录外 id 回退、推理档位过滤）并通过；`npm run build`、`verify:generated`、`typecheck`、`npm test`、`verify:notes`、`verify:docs`、`verify:package` 通过。
-- 隔离环境中真实 DSH 0.4.0-rc.1：无凭据时模型目录为空，不再出现 `deepseek-official/deepseek-flash`；配置自定义 provider 且凭据可见后列出其全部模型并保留推理档位；账号可用时默认落到可用账号模型；恢复会话保留历史模型。
-- 既有 Paseo 宿主/计划审批/子代理设置 E2E 按环境能力运行并记录结果；未验证项（真实 DSH Desktop 界面、真实收费模型、真实账号登录、手机端）明确列出。
-- 候选包含面向报告者的图解、PR 与版本材料；合并和发布仍需本人对当前完整 HEAD/版本/分支的明确批准，发布后核验 Actions/npm/tag/tarball 再结案。
+- `npm run build`、`npm run typecheck`、`npm test`（436 项，433 通过、3 项需环境变量跳过）、`npm run verify:generated`、`npm run verify:notes`、`npm run verify:docs`、`npm run verify:package` 均通过；`git diff --check` 无问题。
+- 新增单测覆盖：未配置默认模型不进入目录、配置默认仍在时保留默认与档位、同 provider/跨 provider 回退并丢弃旧档位、空目录无幽灵项且新会话报明确错误、未 `bridge.initialize` 时按需解析与显式模型不触发目录发现、恢复会话保留目录外历史模型及无 `savedModel` 时回退、Provider 映射目录与默认 id、`session.open`/`session.configure` 回退与档位过滤、目录默认档位保留、恢复目录外模型仅改档位不换模型。
+- 隔离真实 dsh 0.4.0-rc.1（临时 `DSH_HOME`）：无凭据时桥接目录没有任何模型（修复前只有幽灵 `deepseek-official/deepseek-flash`）；Kimi 供应商只写在 `desktop` profile 时仍不可见（profile 隔离）；把 `llm-pi-ai` 与默认模型合并进插件 profile 并让凭据可见后列出全部 6 个 Kimi 模型，打开新会话确认使用首个 Kimi 模型作为默认。
+- Paseo 0.16.0、0.21.2 与真实 dsh 0.4.0-rc.1 的隔离宿主 E2E 均通过；Paseo 0.22.4 的插件目录/默认模型契约已核对源码，本轮未重跑其宿主 E2E。
+- 尚未验证：真实 DSH Desktop 桌面界面、真实 DeepSeek 账号登录、真实 Moonshot 端点与收费模型、手机端渲染。合并和发布仍需本人对当前完整 HEAD、版本与分支的明确批准，发布后核验 Actions/npm/dist-tag/tag/tarball 再结案。
 
 ## 风险
 
