@@ -4,7 +4,7 @@ Provider 在 Paseo 中默认显示为 `DeepSeek Harness`，标识为 `dsh-pi`。
 
 ## 原生界面
 
-模型、preset 和权限预设来自 DSH profile 的官方目录，Provider 通过 `catalog` 和 `session.config` 提供选择与当前值。正文、思考、工具执行、审批和用户问答映射为 Paseo 原生事件，无需在前端解析 DSH 日志。时间线呈现密度由 Paseo 的外观设置（工具调用显示：摘要/完整详情）控制；插件不注册时间线变换（transformer），自己呈现的只有下文的插件时间线卡片。
+模型、preset 和权限预设来自 DSH profile 的官方目录，Provider 通过 `catalog` 和 `session.config` 提供选择与当前值。正文、思考、工具执行、任务清单、审批和用户问答映射为 Paseo 原生事件，无需在前端解析 DSH 日志。DSH 单会话 `todo/write` 快照呈现为输入框上方的 Paseo 原生 `tasks` 胶丸（可展开清单弹层）与时间线任务进度行；子会话任务清单仅在对应子代理面板时间线中展示。时间线呈现密度由 Paseo 的外观设置（工具调用显示：摘要/完整详情）控制；插件不注册时间线变换（transformer），自己呈现的只有下文的插件时间线卡片。
 
 会话历史从 Paseo 的 Import session 入口导入；已有会话继续使用原生 DSH 标识。手机端使用同一个 Daemon 安装的插件，不需要另外安装 DSH 或 npm 包。
 
