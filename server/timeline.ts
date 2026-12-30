@@ -388,6 +388,9 @@ export class TimelineProjector {
     this.abandonedStreamedTools.delete(callId);
     this.toolResultSeqs.delete(callId);
     const suppressed = isSuppressedTodoTool(name);
+    // A reused callId can overwrite a card Paseo already shows. If this call is
+    // suppressed, settle that visible card so it does not spin forever.
+    const visible = suppressed && this.emittedTools.has(callId) ? this.tools.get(callId) : undefined;
     const defer = !suppressed && options.defer === true;
     const detail: ProviderToolCallDetail = suppressed
       ? { type: "unknown", input: { raw: argumentsText }, output: {} }
@@ -411,6 +414,14 @@ export class TimelineProjector {
     this.tools.set(callId, item);
     if (suppressed) {
       this.emittedTools.delete(callId);
+      if (visible?.status === "running") {
+        const abandoned: ToolCallItem = {
+          ...visible,
+          status: "failed",
+          error: "Tool call was abandoned",
+        };
+        return [timeline(this.paseoSessionId, abandoned, options.timestamp)];
+      }
       return [];
     }
     this.emittedTools.add(callId);

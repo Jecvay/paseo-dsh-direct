@@ -31,7 +31,7 @@ DeepSeek Harness（`dsh`）在 `standard`、`ptc` 和 `cordis` 预设中默认�
 
 1. **本地门禁与单测**：
    - `npm run verify:generated`、`npm run typecheck`（`shared` / `server` / `client` / `scripts`）、`npm run verify:notes`（36 篇活跃笔记、2 篇归档）、`npm run verify:docs`（57 篇文档、95 处引用）、`npm run verify:package` 与 `npx --yes npm@12 run verify:package` 全部通过。
-   - `npm test` 437 项测试中 434 项通过、0 项失败、3 项 E2E 条件跳过；新增测试覆盖 `todo/write` 三态投影与去重、非法快照忽略、流式与定稿阶段隐藏正常 `todo_write`、匿名流式增量缓冲与重试清理、跨步骤复用 `callId` 隔离、压缩裁剪 `surfaceOp.op === "replace"` 精确去重、顶层失败保留 `{ raw }` 包装、PTC `run_code` 子调用、显式清空、`history: "skip"` / `"replay"`、流式合并排空以及子代理与 `subagent_fork` 隔离。
+   - `npm test` 438 项测试中 435 项通过、0 项失败、3 项 E2E 条件跳过；新增测试覆盖 `todo/write` 三态投影与去重、非法快照忽略、流式与定稿阶段隐藏正常 `todo_write`、匿名流式增量缓冲与重试清理、跨步骤复用 `callId` 隔离（含已展示卡片被隐藏的 `todo_write` 复用时结算为失败）、压缩裁剪 `surfaceOp.op === "replace"` 精确去重、顶层失败保留 `{ raw }` 包装、PTC `run_code` 子调用、显式清空、`history: "skip"` / `"replay"`、流式合并排空以及子代理与 `subagent_fork` 隔离。
 2. **四路 `code-simplify` 与 Codex 交叉审查**：
    - 四路独立只读 `code-simplify` 审查收敛了匿名参数缓冲与工具卡构造，消除了匿名转命名延迟详情残留和终止状态泄漏，并拆分完善了单测与中英文文档表述。
    - Codex 交叉审查（第 3、4 轮只读复审）复现并协助修复了 7 处状态与身份隔离缺陷：跨步骤复用 `callId` 导致的幽灵失败卡与旧状态继承、同回合失败重试导致的无名与具名流式参数串接、正向与反向复用 `callId` 后的裁剪替换错配、匿名直达结果继承已结算 `todo_write`，以及同回合复用 ID 时 Paseo 前端按 `(turnId, callId)` 合并失败卡（现为一次性顶层 `todo_write` 失败卡附带结果 `seq` 展示 ID）。

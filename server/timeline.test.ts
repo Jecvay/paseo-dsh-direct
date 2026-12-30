@@ -1681,6 +1681,69 @@ describe("TimelineProjector todo projection", () => {
     assert.ok(settledAbandoned.some(([id, status]) => id === "call-named-bash-retry" && status === "failed"));
   });
 
+  it("settles a visible abandoned card when a suppressed todo_write reuses its callId", () => {
+    const projector = new TimelineProjector("paseo-session");
+    projector.projectStream({ type: "start", attemptId: "a1", revision: 0, turn: 1, step: 1 });
+    const [bashEvent] = projector.projectStream(
+      {
+        type: "chunk",
+        attemptId: "a1",
+        revision: 1,
+        index: 0,
+        time: 1_000,
+        chunk: { type: "tool-call-delta", index: 0, id: "reused-visible", name: "bash", argumentsDelta: '{"command":"pwd"}' },
+      },
+      { deferToolDetail: true },
+    );
+    assert.ok(bashEvent);
+    projector.projectEvent({
+      type: "assistant/attempt",
+      seq: 1,
+      time: 1_001,
+      data: { turn: 1, step: 1, stream: [] },
+    });
+    projector.projectStream({ type: "start", attemptId: "a2", revision: 0, turn: 1, step: 1 });
+    const settled = projector.projectStream(
+      {
+        type: "chunk",
+        attemptId: "a2",
+        revision: 1,
+        index: 0,
+        time: 1_002,
+        chunk: { type: "tool-call-delta", index: 0, id: "reused-visible", name: "todo_write", argumentsDelta: '{"todos":[]}' },
+      },
+      { deferToolDetail: true },
+    );
+    assert.equal(settled.length, 1);
+    const abandoned = timelineItem(settled[0]!);
+    assert.equal(abandoned.type, "tool_call");
+    if (abandoned.type === "tool_call") {
+      assert.equal(abandoned.callId, "reused-visible");
+      assert.equal(abandoned.name, "bash");
+      assert.equal(abandoned.status, "failed");
+      assert.equal(abandoned.error, "Tool call was abandoned");
+    }
+    assert.deepEqual(
+      projector.projectEvent({
+        type: "tool/result",
+        seq: 2,
+        time: 1_003,
+        data: { message: { toolCallId: "reused-visible", content: [{ type: "text", text: "Updated" }] } },
+      }),
+      [],
+    );
+    const ended = projector.projectEvent({
+      type: "turn/end",
+      seq: 3,
+      time: 1_004,
+      data: { turn: 1, reason: { kind: "completed" } },
+    });
+    assert.equal(
+      ended.some((event) => event.type === "timeline.item" && event.item.type === "tool_call"),
+      false,
+    );
+  });
+
   it("isolates reused callIds across steps and gives failed todo_write cards a distinct display callId", () => {
     const projector = new TimelineProjector("paseo-session");
     // Step 1: bash runs and completes with callId "same".
