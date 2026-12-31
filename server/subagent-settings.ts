@@ -1,25 +1,10 @@
-import { createHash } from "node:crypto";
-import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import type { SubagentSettingsSave, SubagentSettingsView } from "../shared/subagent-settings.js";
 import { DEFAULT_PROFILE } from "../shared/profile.js";
-import type { DshConfigured } from "./dsh-config.js";
-import { resolveDshLaunch, type DshBridge } from "./bridge-client.js";
-import { resolveDshHome } from "./dsh-home.js";
-
-interface SettingsTarget {
-  configured: DshConfigured;
-  launch?: ProviderLaunch;
-}
+import type { DshBridge } from "./bridge-client.js";
+import { settingsTargetKey, type SettingsTarget } from "./profile-target.js";
 
 /** Bind a draft to its effective installation and profile without exposing launch credentials. */
-export function subagentSettingsTargetKey({ configured, launch }: SettingsTarget): string {
-  const command = resolveDshLaunch(configured.executable, launch);
-  return createHash("sha256").update(JSON.stringify([
-    command,
-    configured.profile ?? DEFAULT_PROFILE,
-    resolveDshHome(launch?.env ?? process.env),
-  ])).digest("hex");
-}
+export const subagentSettingsTargetKey = settingsTargetKey;
 
 /** Each settings operation owns a short-lived bridge; no agent or background worker is retained. */
 export function createSubagentSettingsAccess(options: {

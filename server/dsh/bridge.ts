@@ -37,6 +37,8 @@ const METHODS = new Set<keyof BridgeMethods>([
   "bridge.shutdown",
   "subagent.settings.read",
   "subagent.settings.save",
+  "model-import.preview",
+  "model-import.apply",
   "session.list",
   "session.read",
   "session.open",
@@ -88,18 +90,42 @@ export function parseRequest(line: string): RpcRequest {
 
 export async function apply(
   ctx: HostContext,
-  config: { profile?: string; imagesDir?: string; mcpServers?: BridgeMcpServer[] } = {},
+  config: {
+    profile?: string;
+    imagesDir?: string;
+    mcpServers?: BridgeMcpServer[];
+    lightweight?: boolean;
+    skipSubagentInitialization?: boolean;
+  } = {},
 ): Promise<void> {
   // Resolve only inside the DSH child, against its own installed closure.
   // Paseo never imports or bundles a second copy of these runtime services.
   const bin = process.argv[1];
   let helpers: HostHelpers | undefined;
   let mcpServers: McpServerHandles | undefined;
+  let parseEntryYaml: ((text: string) => unknown) | undefined;
   if (bin) {
     const requireHost = createRequire(realpathSync(bin));
     const module: unknown = await import(
       pathToFileURL(requireHost.resolve("@deepseek-ai/dsh-agent")).href
     );
+    if (config.lightweight) {
+      try {
+        const include: unknown = await import(
+          pathToFileURL(requireHost.resolve("@deepseek-ai/cordis-plugin-include")).href
+        );
+        if (
+          typeof include === "object" &&
+          include !== null &&
+          "parseEntryYaml" in include &&
+          typeof include.parseEntryYaml === "function"
+        ) {
+          parseEntryYaml = include.parseEntryYaml as (text: string) => unknown;
+        }
+      } catch {
+        /* Import is optional when the installed DSH omits its config parser. */
+      }
+    }
     if (config.mcpServers?.length) {
       // Mount in the DSH runtime so each status handle tracks its own live definitions
       // across reconnects. Cordis disposes the child Fibers with this bridge.
@@ -166,6 +192,11 @@ export async function apply(
     config.profile,
     helpers,
     mcpServers,
+    {
+      parseEntryYaml,
+      lightweight: config.lightweight === true,
+      skipSubagentInitialization: config.skipSubagentInitialization === true,
+    },
   );
   let detachInput: (() => void) | undefined;
   let disposed = false;

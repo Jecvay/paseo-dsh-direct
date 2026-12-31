@@ -101,6 +101,13 @@ describe("createBridgePatch", () => {
       profile: "paseo", mcpServers: [{ serverName: "x", transport: "streamable-http", url: "http://127.0.0.1:1/mcp" }],
     } }] });
   });
+
+  it("marks a lightweight bridge for settings-only operations", () => {
+    const patch = createBridgePatch({ profile: "paseo", bridgePath: "/b.mjs", lightweight: true });
+    assert.deepEqual(patch.at(-1), { insert: [{ id: "paseo-dsh-bridge", name: "/b.mjs", config: {
+      profile: "paseo", lightweight: true,
+    } }] });
+  });
 });
 
 describe("ensureDshProfile", () => {

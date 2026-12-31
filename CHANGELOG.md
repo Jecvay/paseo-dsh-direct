@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3
+
+- Import selected DSH Desktop providers and models into the active profile in the same DSH home. Open **Import from DSH Desktop** in plugin settings, preview the source, then select what to import. Desktop stays read-only. Credentials and the default model stay in their existing locations.
+- Import preserves existing provider settings and asks before replacing a conflicting model within a matching provider. Once the write completes, Paseo refreshes its model list separately. [Import steps and limits](docs/en/installation.md#share-model-providers-with-other-dsh-profiles)
+
 ## 0.4.2
 
 ### 🎉 Hello, 2027! · New Year Edition

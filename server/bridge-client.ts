@@ -114,6 +114,10 @@ export interface LaunchBridgeOptions extends SessionLaunch {
   profile?: string;
   /** Create the profile from the web template when it is missing; only the effective default qualifies. */
   createIfMissing?: boolean;
+  /** Start the bridge without subagent initialization or model catalog discovery (read/write settings only). */
+  lightweight?: boolean;
+  /** Load the catalog without persisting initial subagent selections. */
+  skipSubagentInitialization?: boolean;
   bridgeSource: string;
   startupTimeoutMs?: number;
   /** Cancels startup only; a successfully initialized bridge has its own lifecycle. */
@@ -151,6 +155,8 @@ export function createBridgePatch(options: {
   bridgePath: string;
   sessionsRoot?: string;
   mcpServers?: readonly BridgeMcpServer[];
+  lightweight?: boolean;
+  skipSubagentInitialization?: boolean;
 }): unknown[] {
   return [
     ...DISABLED_SURFACE_ROWS.map((id) => ({ id, disabled: true })),
@@ -162,6 +168,8 @@ export function createBridgePatch(options: {
         { id: "paseo-dsh-bridge", name: options.bridgePath, config: {
           profile: options.profile,
           ...(options.mcpServers?.length ? { mcpServers: options.mcpServers } : {}),
+          ...(options.lightweight ? { lightweight: true } : {}),
+          ...(options.skipSubagentInitialization ? { skipSubagentInitialization: true } : {}),
         } },
       ],
     },
@@ -487,6 +495,8 @@ export async function launchDshBridge(options: LaunchBridgeOptions): Promise<Dsh
           bridgePath,
           sessionsRoot: options.ephemeral ? path.join(directory, "sessions") : undefined,
           mcpServers: options.mcpServers,
+          lightweight: options.lightweight,
+          skipSubagentInitialization: options.skipSubagentInitialization,
         }),
       ),
       { mode: 0o600 },

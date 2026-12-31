@@ -8,6 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import type { AgentJobsSummariesEvent, AgentJobsRosterEvent, AgentJobOutputEvent } from "../shared/background-jobs.js";
+import type { ModelImportApplyResult, ModelImportPreview } from "../shared/model-import.js";
 import { assertSupportedPaseoVersion, createFixture, hookPlugin, writeFixtureProfile } from "./paseo-host-fixture.js";
 
 // Opt in explicitly. Dependencies must already be installed; this test never installs packages.
@@ -99,6 +100,35 @@ test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_
     assert.ok(!models.error, models.error);
     const model = models.models.find((m: any) => m.id.includes("fixture"));
     assert.ok(model, JSON.stringify(models));
+    const desktop = path.join(dshHome, "profiles/desktop");
+    await mkdir(desktop);
+    const sourceFile = path.join(desktop, "cordis.patch.yml");
+    const sourcePatch = JSON.stringify([{ id: "llm-pi-ai", config: { providers: {
+      imported: {
+        api: "openai-completions", baseURL: `${fixture.url}/v1`, apiKeyEnv: "PASEO_HOST_FIXTURE_KEY",
+        models: [{ id: "import-one" }, { id: "import-two" }],
+      },
+    } } }]);
+    await writeFile(sourceFile, sourcePatch);
+    const targetFile = path.join(profile, "cordis.patch.yml");
+    const originalTarget = await readFile(targetFile, "utf8");
+    const importRpc = (method: string, input: object) => driver.invokePluginRpc("paseo-dsh-direct", `model-import.${method}`, input);
+    const preview: ModelImportPreview = await importRpc("preview", {});
+    assert.equal(preview.supported, true, preview.reason);
+    assert.equal(preview.providers.find(provider => provider.id === "imported")?.status, "new");
+    assert.equal(await readFile(targetFile, "utf8"), originalTarget);
+    const imported: ModelImportApplyResult = await importRpc("apply", {
+      profile: preview.profile, revision: preview.revision, selection: [{ id: "imported", models: ["import-one"] }],
+    });
+    assert.equal(imported.changed, true);
+    await importRpc("refresh", {});
+    const refreshed = await client.providers.listModels("dsh-pi");
+    assert.ok(!refreshed.error, refreshed.error);
+    const ids = refreshed.models.map((item: { id: string }) => item.id);
+    assert.ok(ids.includes("imported/import-one"), JSON.stringify(ids));
+    assert.ok(!ids.includes("imported/import-two"));
+    assert.equal(await readFile(sourceFile, "utf8"), sourcePatch);
+    t.diagnostic("Desktop import RPCs updated the Paseo catalog with the selected model");
     const agent = await client.agents.create({ cwd, title: "isolated fixture", config: { provider: `dsh-pi/${model.id}`, modeId: "standard" } });
     const run = async (text: string) => {
       const result = await agent.run(text, { timeoutMs: 30_000 });

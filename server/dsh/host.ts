@@ -79,6 +79,25 @@ export interface HostSettingsDescriptor {
   base?: unknown;
   user?: unknown;
 }
+export interface HostConfigEntry {
+  options: { id: string; name?: string; config?: unknown; disabled?: boolean };
+}
+export interface HostConfigEditorRow {
+  entry: HostConfigEntry;
+  inherited?: unknown;
+  override?: unknown;
+  inserted?: boolean;
+}
+export interface HostCredentials {
+  describe?(ref: string): Promise<{ configured: boolean }>;
+  describeRecord?(key: string): Promise<{ configured: boolean }>;
+}
+export interface HostProfileContext {
+  readonly name: string;
+  readonly home: string;
+  readonly dir: string;
+  readonly patchPath: string;
+}
 export interface HostSettings {
   readonly writable?: boolean;
   readonly documentPath: string;
@@ -142,10 +161,14 @@ export type HostJobEvent =
 export interface HostServices {
   settings?: HostSettings;
   configEditor?: {
-    configuration(): Array<{
-      entry: { options: { id: string; config?: unknown } };
-    }>;
+    configuration(): HostConfigEditorRow[];
+    edit?(
+      entry: HostConfigEntry,
+      change: (current: Record<string, unknown>) => Record<string, unknown>,
+    ): Promise<void>;
   };
+  credentials?: HostCredentials;
+  profileContext?: HostProfileContext;
   agents: {
     get(id: string): HostAgent | undefined;
     list?(): HostAgent[];
@@ -210,6 +233,7 @@ export interface HostServices {
   };
   llm: {
     listProviders(): Array<{ id: string; name?: string }>;
+    listConfigurableProviders?(): Array<{ provider: string; settingsNs: string; settingsPath: readonly string[] }>;
     listModels(provider: string): Promise<Array<{ id: string; name?: string }>>;
     resolveModelInfo?(
       provider: string,

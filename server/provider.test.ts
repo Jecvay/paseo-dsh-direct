@@ -3657,6 +3657,68 @@ describe("dsh provider model catalog and fallback", () => {
     await connection.close();
   });
 
+  it("reopens a catalog-only bridge when the import revision changes and keeps sessions alive", async () => {
+    const initial = new FakeBridge();
+    const refreshed = new FakeBridge();
+    refreshed.initialized.catalog.models = [{
+      id: "imported/model", provider: "imported", model: "model",
+      name: "Imported", providerName: "Imported",
+    }];
+    let revision = 0;
+    let opens = 0;
+    let failOpen = false;
+    const provider = createDshProvider({
+      createBridge: async (_launch, discovery) => {
+        assert.equal(discovery, true);
+        opens++;
+        if (failOpen) throw new Error("temporary discovery failure");
+        return revision === 0 ? initial : refreshed;
+      },
+      catalogRevision: () => revision,
+      detectDshVersion: noVersionWarning,
+    });
+    const connection = await provider.connect({ versions: [1], capabilities: [] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const readCatalog = async (requestId: string) => {
+      await connection.send({ type: "catalog", requestId });
+      await tick();
+      const event = events.findLast((item) => item.type === "catalog" && item.requestId === requestId);
+      if (event?.type === "catalog") return { models: event.catalog.models.map((model) => model.id) };
+      const failed = events.findLast((item) => item.type === "request.failed" && item.requestId === requestId);
+      assert.ok(failed?.type === "request.failed");
+      return { error: failed.error.message };
+    };
+    assert.deepEqual(await readCatalog("cat-1"), { models: ["deepseek/chat"] });
+    assert.equal(opens, 1, "unchanged revisions reuse the first discovery bridge");
+    revision = 1;
+    assert.deepEqual(await readCatalog("cat-2"), { models: ["imported/model"] });
+    assert.equal(opens, 2);
+    assert.equal(refreshed.closeCount, 1, "the refreshed discovery catalog releases its temporary bridge");
+    assert.equal(initial.closeCount, 0);
+    revision = 2;
+    failOpen = true;
+    assert.match((await readCatalog("cat-3")).error ?? "", /temporary discovery failure/);
+    failOpen = false;
+    assert.deepEqual(await readCatalog("cat-4"), { models: ["imported/model"] });
+    assert.equal(opens, 4, "a later revision retries after a temporary discovery failure");
+    await connection.close();
+    assert.equal(initial.closeCount, 1);
+  });
+
+  it("reports the import revision in the catalog cache key", async () => {
+    let revision = 0;
+    const provider = createDshProvider({
+      createBridge: async () => new FakeBridge(),
+      catalogRevision: () => revision,
+      detectDshVersion: noVersionWarning,
+    });
+    const first = await provider.getCatalogCacheKey!({ scope: "global" });
+    revision = 1;
+    const second = await provider.getCatalogCacheKey!({ scope: "global" });
+    assert.notEqual(first, second);
+  });
+
   it("falls back to an advertised model and drops an unsupported effort for unknown ids", async () => {
     const bridge = new FakeBridge();
     bridge.initialized.catalog.models = [{
