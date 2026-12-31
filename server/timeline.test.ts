@@ -669,9 +669,44 @@ describe("tool detail arguments", () => {
     assert.equal(pwsh.cwd, "C:/tmp");
   });
 
-  it("does not treat todo_write as a file write", () => {
-    const detail = call("todo_write", { todos: [{ text: "x", completed: false }] });
-    assert.notEqual(detail.type, "write");
+  it("suppresses running todo_write cards, preserves failed unknown cards, and leaves MCP names intact", () => {
+    const projector = new TimelineProjector("paseo-session");
+    const args = JSON.stringify({ todos: [{ content: "x", status: "pending" }] });
+    assert.deepEqual(
+      projector.projectEvent({
+        type: "tool/call",
+        seq: 1,
+        time: 100,
+        data: { callId: "todo-fail", name: "todo_write", arguments: args },
+      }),
+      [],
+    );
+    const [failedEvent] = projector.projectEvent({
+      type: "tool/result",
+      seq: 2,
+      time: 101,
+      data: {
+        message: {
+          toolCallId: "todo-fail",
+          isError: true,
+          content: [{ type: "text", text: "todos[1].content duplicates \"x\"" }],
+        },
+      },
+    });
+    const failed = timelineItem(failedEvent!);
+    assert.equal(failed.type, "tool_call");
+    if (failed.type === "tool_call") {
+      assert.equal(failed.name, "todo_write");
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.error, 'todos[1].content duplicates "x"');
+      assert.equal(failed.detail.type, "unknown");
+      assert.deepEqual(failed.detail.input, { raw: args });
+    }
+
+    const mcpTodo = call("mcp__notes__todo_write", { content: "hello" });
+    assert.equal(mcpTodo.type, "unknown");
+    const similar = call("todo_writer", { content: "hello" });
+    assert.equal(similar.type, "unknown");
   });
 
   it("keeps MCP tools generic instead of guessing a card type", () => {
@@ -1265,5 +1300,723 @@ describe("TimelineProjector stream payloads", () => {
     const bashItem = timelineItem(settled[0]!);
     assert.equal(bashItem.type === "tool_call" && bashItem.detail.type === "shell" ? bashItem.detail.command : undefined, "pwd");
     assert.equal(bashItem.type === "tool_call" && bashItem.detail.type === "shell" ? bashItem.detail.output : undefined, "/repo");
+  });
+});
+
+describe("TimelineProjector todo projection", () => {
+  const todoWrite = (seq: number, data: Record<string, unknown>, time = 100 + seq) => ({
+    type: "todo/write" as const,
+    seq,
+    time,
+    data,
+  });
+
+  const toolCall = (seq: number, callId: string, name: string, args: unknown, time = 100 + seq) => ({
+    type: "tool/call" as const,
+    seq,
+    time,
+    data: { callId, name, arguments: args },
+  });
+
+  const toolResult = (
+    seq: number,
+    callId: string,
+    text: string,
+    options: { isError?: boolean; surfaceOp?: { op: "replace"; startSeq: number; endSeq: number }; time?: number } = {},
+  ) => ({
+    type: "tool/result" as const,
+    seq,
+    time: options.time ?? 100 + seq,
+    ...(options.surfaceOp ? { surfaceOp: options.surfaceOp } : {}),
+    data: {
+      message: {
+        toolCallId: callId,
+        ...(options.isError ? { isError: true } : {}),
+        content: [{ type: "text", text }],
+      },
+    },
+  });
+
+  it("projects todo/write snapshots into native Paseo todo items with content identity", () => {
+    const projector = new TimelineProjector("paseo-session", false);
+    const [projected] = projector.projectEvent(
+      todoWrite(
+        7,
+        {
+          todos: [
+            { content: "  Read code  ", status: "completed" },
+            { content: "Implement projector", status: "in_progress" },
+            { content: "Run tests", status: "in_progress" },
+            { content: "Open PR", status: "pending" },
+          ],
+        },
+        1_700_000_000_000,
+      ),
+    );
+    assert.ok(projected && projected.type === "timeline.item");
+    assert.equal(projected.sessionId, "paseo-session");
+    assert.equal(projected.timestamp, "2023-11-14T22:13:20.000Z");
+    assert.deepEqual(projected.item, {
+      type: "todo",
+      id: "todo:7",
+      items: [
+        { id: "Read code", text: "Read code", status: "completed", completed: true },
+        { id: "Implement projector", text: "Implement projector", status: "in_progress", completed: false },
+        { id: "Run tests", text: "Run tests", status: "in_progress", completed: false },
+        { id: "Open PR", text: "Open PR", status: "pending", completed: false },
+      ],
+    });
+  });
+
+  it("suppresses the full live todo_write tool lifecycle and emits only the native todo item", () => {
+    const projector = new TimelineProjector("paseo-session");
+    const argsJson = JSON.stringify({ todos: [{ content: "Audit", status: "in_progress" }] });
+    projector.projectStream({ type: "start", attemptId: "a1", revision: 0, turn: 1, step: 1 });
+
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a1",
+          revision: 1,
+          index: 0,
+          time: 1_000,
+          chunk: { type: "tool-call-delta", index: 0, id: "call-todo", name: "todo_write", argumentsDelta: "" },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a1",
+          revision: 2,
+          index: 1,
+          time: 1_001,
+          chunk: { type: "tool-call-delta", index: 0, id: "call-todo", argumentsDelta: argsJson },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    assert.equal(projector.materializeToolCall("call-todo"), undefined);
+    assert.equal(projector.latestToolCall("call-todo"), undefined);
+
+    assert.deepEqual(
+      projector.projectEvent({
+        type: "assistant/message",
+        seq: 1,
+        time: 1_002,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            id: "msg-1",
+            content: [{ type: "tool-call", id: "call-todo", name: "todo_write", arguments: argsJson }],
+          },
+        },
+      }),
+      [],
+    );
+    assert.deepEqual(projector.projectEvent(toolCall(2, "call-todo", "todo_write", argsJson)), []);
+
+    const todoEvents = projector.projectEvent(
+      todoWrite(3, { todos: [{ content: "Audit", status: "in_progress" }] }),
+    );
+    assert.equal(todoEvents.length, 1);
+    assert.equal(timelineItem(todoEvents[0]!).type, "todo");
+
+    assert.deepEqual(
+      projector.projectEvent(
+        toolResult(4, "call-todo", "Updated todo list: 0 pending, 1 in progress, 0 completed."),
+      ),
+      [],
+    );
+  });
+
+  it("preserves stringified raw input when assistant/message todo_write carries parsed object arguments and fails", () => {
+    const projector = new TimelineProjector("paseo-session");
+    const parsedArgs = {
+      todos: [
+        { content: "Dup", status: "pending" },
+        { content: "Dup", status: "completed" },
+      ],
+    };
+    assert.deepEqual(
+      projector.projectEvent({
+        type: "assistant/message",
+        seq: 1,
+        time: 1_000,
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            id: "msg-1",
+            content: [{ type: "tool-call", id: "call-obj-fail", name: "todo_write", arguments: parsedArgs }],
+          },
+        },
+      }),
+      [],
+    );
+    const [failedEvent] = projector.projectEvent(
+      toolResult(2, "call-obj-fail", "duplicate todo content", { isError: true }),
+    );
+    const failed = timelineItem(failedEvent!);
+    assert.equal(failed.type, "tool_call");
+    if (failed.type === "tool_call") {
+      assert.equal(failed.name, "todo_write");
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.error, "duplicate todo content");
+      assert.equal(failed.detail.type, "unknown");
+      assert.deepEqual(failed.detail.input, { raw: JSON.stringify(parsedArgs) });
+    }
+  });
+
+  it("buffers nameless tool-call-deltas until named, preserves direct results, and avoids ghost cards on abandoned attempts", () => {
+    const projector = new TimelineProjector("paseo-session");
+    projector.projectStream({ type: "start", attemptId: "a1", revision: 0, turn: 1, step: 1 });
+
+    // Nameless deltas later resolved as todo_write remain suppressed.
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a1",
+          revision: 1,
+          index: 0,
+          time: 1_000,
+          chunk: { type: "tool-call-delta", index: 0, id: "call-nameless-todo", argumentsDelta: '{"todos":' },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    assert.equal(projector.materializeToolCall("call-nameless-todo"), undefined);
+    assert.equal(projector.latestToolCall("call-nameless-todo"), undefined);
+    assert.deepEqual(
+      projector.projectEvent(toolCall(1, "call-nameless-todo", "todo_write", '{"todos":[]}')),
+      [],
+    );
+
+    // Nameless deltas later resolved as bash start with clean deferred detail and materialize buffered arguments.
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a1",
+          revision: 2,
+          index: 1,
+          time: 1_002,
+          chunk: { type: "tool-call-delta", index: 1, id: "call-nameless-bash", name: "", argumentsDelta: '{"command":' },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    const [namedBash] = projector.projectStream(
+      {
+        type: "chunk",
+        attemptId: "a1",
+        revision: 3,
+        index: 2,
+        time: 1_003,
+        chunk: { type: "tool-call-delta", index: 1, id: "call-nameless-bash", name: "bash", argumentsDelta: '"pwd"}' },
+      },
+      { deferToolDetail: true },
+    );
+    assert.ok(namedBash);
+    const deferredItem = timelineItem(namedBash);
+    assert.deepEqual(deferredItem.type === "tool_call" ? deferredItem.detail : undefined, {
+      type: "unknown",
+      input: {},
+      output: {},
+    });
+    const materializedBash = projector.materializeToolCall("call-nameless-bash");
+    assert.ok(materializedBash);
+    const bashItem = timelineItem(materializedBash);
+    assert.equal(bashItem.type === "tool_call" && bashItem.detail.type === "shell" ? bashItem.detail.command : undefined, "pwd");
+
+    // A never-named delta that settles directly via tool/result keeps its buffered raw arguments,
+    // even when a settled todo_write previously used the same callId.
+    projector.projectEvent(toolCall(2, "call-never-named", "todo_write", '{"todos":[]}'));
+    projector.projectEvent(toolResult(3, "call-never-named", "Updated"));
+    assert.deepEqual(
+      projector.projectStream({
+        type: "chunk",
+        attemptId: "a1",
+        revision: 4,
+        index: 2,
+        time: 1_004,
+        chunk: { type: "tool-call-delta", index: 2, id: "call-never-named", argumentsDelta: '{"x":1}' },
+      }),
+      [],
+    );
+    const [directSettled] = projector.projectEvent(toolResult(4, "call-never-named", "ok"));
+    const directItem = timelineItem(directSettled!);
+    assert.equal(directItem.type, "tool_call");
+    if (directItem.type === "tool_call") {
+      assert.equal(directItem.name, "tool");
+      assert.equal(directItem.status, "completed");
+      assert.equal(directItem.detail.type, "unknown");
+      assert.deepEqual(directItem.detail.input, { raw: '{"x":1}' });
+    }
+
+    // An abandoned attempt clears both unnamed and named uncommitted streamed calls so retries start clean.
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a1",
+          revision: 5,
+          index: 3,
+          time: 1_005,
+          chunk: { type: "tool-call-delta", index: 3, id: "call-retry", argumentsDelta: '{"todos":' },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a1",
+          revision: 6,
+          index: 4,
+          time: 1_005,
+          chunk: { type: "tool-call-delta", index: 4, id: "call-named-todo-retry", name: "todo_write", argumentsDelta: '{"todos":' },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    assert.equal(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a1",
+          revision: 7,
+          index: 5,
+          time: 1_005,
+          chunk: { type: "tool-call-delta", index: 5, id: "call-named-bash-retry", name: "bash", argumentsDelta: '{"command":' },
+        },
+        { deferToolDetail: true },
+      ).length,
+      1,
+    );
+    assert.deepEqual(
+      projector.projectEvent({
+        type: "assistant/attempt",
+        seq: 5,
+        time: 1_006,
+        data: {
+          turn: 1,
+          step: 1,
+          stream: [
+            { type: "tool-call-chunks", index: 3, id: "call-retry", argumentsDelta: '{"todos":' },
+          ],
+        },
+      }),
+      [],
+    );
+    assert.deepEqual(
+      projector.projectStream({
+        type: "end",
+        attemptId: "a1",
+        revision: 8,
+        index: 6,
+        outcome: { kind: "committed", eventType: "assistant/attempt", seq: 5 },
+      }),
+      [],
+    );
+    projector.projectStream({ type: "start", attemptId: "a2", revision: 0, turn: 1, step: 1 });
+    for (const id of ["call-retry", "call-named-todo-retry"]) {
+      const [retryBash] = projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a2",
+          revision: 1,
+          index: 0,
+          time: 1_007,
+          chunk: { type: "tool-call-delta", index: 0, id, name: "bash", argumentsDelta: '{"command":"pwd"}' },
+        },
+        { deferToolDetail: true },
+      );
+      assert.ok(retryBash);
+      const materializedRetry = projector.materializeToolCall(id);
+      assert.ok(materializedRetry);
+      const retryItem = timelineItem(materializedRetry);
+      assert.equal(
+        retryItem.type === "tool_call" && retryItem.detail.type === "shell" ? retryItem.detail.command : undefined,
+        "pwd",
+      );
+    }
+    // Nameless delta reusing a failed attempt's named bash callId buffers instead of emitting stale bash.
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a2",
+          revision: 2,
+          index: 1,
+          time: 1_008,
+          chunk: { type: "tool-call-delta", index: 1, id: "call-named-bash-retry", argumentsDelta: '{"todos":[]}' },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    // An emitted streamed bash call that is abandoned without being overwritten still settles failed on turn/end.
+    const endedAfterAbandon = projector.projectEvent({
+      type: "turn/end",
+      seq: 6,
+      time: 1_009,
+      data: { turn: 1, reason: { kind: "aborted" } },
+    });
+    const settledAbandoned = endedAfterAbandon
+      .filter((event) => event.type === "timeline.item" && event.item.type === "tool_call")
+      .map((event) => (event.type === "timeline.item" && event.item.type === "tool_call" ? [event.item.callId, event.item.status] : []));
+    assert.ok(settledAbandoned.some(([id, status]) => id === "call-named-bash-retry" && status === "failed"));
+  });
+
+  it("settles a visible abandoned card when a suppressed todo_write reuses its callId", () => {
+    const projector = new TimelineProjector("paseo-session");
+    projector.projectStream({ type: "start", attemptId: "a1", revision: 0, turn: 1, step: 1 });
+    const [bashEvent] = projector.projectStream(
+      {
+        type: "chunk",
+        attemptId: "a1",
+        revision: 1,
+        index: 0,
+        time: 1_000,
+        chunk: { type: "tool-call-delta", index: 0, id: "reused-visible", name: "bash", argumentsDelta: '{"command":"pwd"}' },
+      },
+      { deferToolDetail: true },
+    );
+    assert.ok(bashEvent);
+    projector.projectEvent({
+      type: "assistant/attempt",
+      seq: 1,
+      time: 1_001,
+      data: { turn: 1, step: 1, stream: [] },
+    });
+    projector.projectStream({ type: "start", attemptId: "a2", revision: 0, turn: 1, step: 1 });
+    const settled = projector.projectStream(
+      {
+        type: "chunk",
+        attemptId: "a2",
+        revision: 1,
+        index: 0,
+        time: 1_002,
+        chunk: { type: "tool-call-delta", index: 0, id: "reused-visible", name: "todo_write", argumentsDelta: '{"todos":[]}' },
+      },
+      { deferToolDetail: true },
+    );
+    assert.equal(settled.length, 1);
+    const abandoned = timelineItem(settled[0]!);
+    assert.equal(abandoned.type, "tool_call");
+    if (abandoned.type === "tool_call") {
+      assert.equal(abandoned.callId, "reused-visible");
+      assert.equal(abandoned.name, "bash");
+      assert.equal(abandoned.status, "failed");
+      assert.equal(abandoned.error, "Tool call was abandoned");
+    }
+    assert.deepEqual(
+      projector.projectEvent({
+        type: "tool/result",
+        seq: 2,
+        time: 1_003,
+        data: { message: { toolCallId: "reused-visible", content: [{ type: "text", text: "Updated" }] } },
+      }),
+      [],
+    );
+    const ended = projector.projectEvent({
+      type: "turn/end",
+      seq: 3,
+      time: 1_004,
+      data: { turn: 1, reason: { kind: "completed" } },
+    });
+    assert.equal(
+      ended.some((event) => event.type === "timeline.item" && event.item.type === "tool_call"),
+      false,
+    );
+  });
+
+  it("isolates reused callIds across steps and gives failed todo_write cards a distinct display callId", () => {
+    const projector = new TimelineProjector("paseo-session");
+    // Step 1: bash runs and completes with callId "same".
+    assert.equal(projector.projectEvent(toolCall(1, "same", "bash", '{"command":"pwd"}')).length, 1);
+    assert.equal(projector.projectEvent(toolResult(2, "same", "/repo")).length, 1);
+
+    // Step 2: nameless delta reusing "same" must buffer rather than inherit settled bash.
+    projector.projectStream({ type: "start", attemptId: "a2", revision: 0, turn: 2, step: 1 });
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a2",
+          revision: 1,
+          index: 0,
+          time: 2_000,
+          chunk: { type: "tool-call-delta", index: 0, id: "same", argumentsDelta: '{"todos":' },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    // Named as todo_write and interrupted before completion: must not emit a ghost failed card.
+    assert.deepEqual(
+      projector.projectStream(
+        {
+          type: "chunk",
+          attemptId: "a2",
+          revision: 2,
+          index: 1,
+          time: 2_001,
+          chunk: { type: "tool-call-delta", index: 0, id: "same", name: "todo_write", argumentsDelta: "[]" },
+        },
+        { deferToolDetail: true },
+      ),
+      [],
+    );
+    assert.equal(projector.latestToolCall("same"), undefined);
+    const ended = projector.projectEvent({
+      type: "turn/end",
+      seq: 3,
+      time: 2_002,
+      data: { turn: 2, reason: { kind: "aborted" } },
+    });
+    assert.equal(
+      ended.some((event) => event.type === "timeline.item" && event.item.type === "tool_call"),
+      false,
+    );
+
+    // Failed top-level todo_write reusing "same" gets a seq-scoped display callId so Paseo does not merge it with bash.
+    projector.projectEvent(toolCall(4, "same", "todo_write", '{"todos":[{"content":"a","status":"pending"}]}'));
+    const [failedTodoEvent] = projector.projectEvent(
+      toolResult(5, "same", "duplicate content", { isError: true }),
+    );
+    const failedTodo = timelineItem(failedTodoEvent!);
+    assert.equal(failedTodo.type, "tool_call");
+    if (failedTodo.type === "tool_call") {
+      assert.equal(failedTodo.name, "todo_write");
+      assert.equal(failedTodo.callId, "same:todo-error:5");
+      assert.notEqual(failedTodo.callId, "same");
+    }
+  });
+
+  it("does not emit phantom failed cards on turn end or bridge failure for suppressed or unnamed calls", () => {
+    const projector = new TimelineProjector("paseo-session");
+    projector.projectEvent(toolCall(1, "call-bash", "bash", '{"command":"sleep 10"}'));
+    projector.projectEvent(toolCall(2, "call-todo", "todo_write", '{"todos":[]}'));
+    projector.projectStream({
+      type: "chunk",
+      attemptId: "a1",
+      revision: 1,
+      index: 0,
+      time: 1_002,
+      chunk: { type: "tool-call-delta", index: 0, id: "call-unnamed", argumentsDelta: '{"x":' },
+    });
+
+    const ended = projector.projectEvent({
+      type: "turn/end",
+      seq: 3,
+      time: 1_003,
+      data: { turn: 1, reason: { kind: "aborted" } },
+    });
+    const failedCalls = ended
+      .filter((event) => event.type === "timeline.item" && event.item.type === "tool_call")
+      .map((event) => (event.type === "timeline.item" && event.item.type === "tool_call" ? event.item.callId : ""));
+    assert.deepEqual(failedCalls, ["call-bash"]);
+
+    // Same guarantee on bridge crash via failRunningTools.
+    projector.projectEvent(toolCall(4, "call-todo-2", "todo_write", '{"todos":[]}'));
+    projector.projectEvent(toolCall(5, "call-read", "read", '{"file_path":"a.ts"}'));
+    const crashFailed = projector.failRunningTools("bridge died");
+    assert.deepEqual(
+      crashFailed.map((event) => (event.type === "timeline.item" && event.item.type === "tool_call" ? event.item.callId : "")),
+      ["call-read"],
+    );
+  });
+
+  it("ignores compaction pruner replacement tool/result for settled todo_write calls", () => {
+    const projector = new TimelineProjector("paseo-session");
+    // Succeeded todo_write followed by replacement result stays hidden.
+    projector.projectEvent(toolCall(1, "ok-todo", "todo_write", '{"todos":[]}'));
+    assert.deepEqual(projector.projectEvent(toolResult(2, "ok-todo", "Updated")), []);
+    assert.deepEqual(
+      projector.projectEvent(
+        toolResult(10, "ok-todo", "[pruned]", { surfaceOp: { op: "replace", startSeq: 2, endSeq: 2 } }),
+      ),
+      [],
+    );
+
+    // Failed todo_write emits once; later pruned replacement result does not duplicate it,
+    // even if a subsequent bash call reused the same callId.
+    projector.projectEvent(
+      toolCall(3, "bad-todo", "todo_write", '{"todos":[{"content":"a","status":"pending"},{"content":"a","status":"pending"}]}'),
+    );
+    const firstFailure = projector.projectEvent(
+      toolResult(4, "bad-todo", "duplicate content", { isError: true }),
+    );
+    assert.equal(firstFailure.length, 1);
+    assert.equal(projector.projectEvent(toolCall(5, "bad-todo", "bash", '{"command":"pwd"}')).length, 1);
+    assert.equal(projector.projectEvent(toolResult(6, "bad-todo", "/repo")).length, 1);
+    assert.deepEqual(
+      projector.projectEvent(
+        toolResult(11, "bad-todo", "[pruned error]", {
+          isError: true,
+          surfaceOp: { op: "replace", startSeq: 4, endSeq: 4 },
+        }),
+      ),
+      [],
+    );
+
+    // Reverse reuse: failed MCP tool -> succeeded todo_write on same callId -> pruner replaces old MCP result.
+    // Must not fabricate a failed todo_write card from the older MCP error.
+    assert.equal(projector.projectEvent(toolCall(12, "repeat", "mcp__srv__run", '{"q":"x"}')).length, 1);
+    assert.equal(
+      projector.projectEvent(toolResult(13, "repeat", "Error: MCP_TOOL_ERROR", { isError: true })).length,
+      1,
+    );
+    assert.deepEqual(projector.projectEvent(toolCall(14, "repeat", "todo_write", '{"todos":[]}')), []);
+    assert.deepEqual(projector.projectEvent(toolResult(15, "repeat", "Updated")), []);
+    assert.deepEqual(
+      projector.projectEvent(
+        toolResult(16, "repeat", "Error: MCP_TOOL_ERROR [pruned]", {
+          isError: true,
+          surfaceOp: { op: "replace", startSeq: 13, endSeq: 13 },
+        }),
+      ),
+      [],
+    );
+  });
+
+  it("projects todo/write from PTC run_code without affecting run_code tool cards", () => {
+    const projector = new TimelineProjector("paseo-session");
+    const [runStart] = projector.projectEvent(
+      toolCall(1, "ptc-1", "run_code", '{"code":"await tools.todo_write(...)"}'),
+    );
+    assert.equal(timelineItem(runStart!).type, "tool_call");
+
+    const [todoEvent] = projector.projectEvent(
+      todoWrite(2, { todos: [{ content: "Inside PTC", status: "in_progress" }] }),
+    );
+    assert.equal(timelineItem(todoEvent!).type, "todo");
+
+    const [runEnd] = projector.projectEvent(toolResult(3, "ptc-1", "done"));
+    const item = timelineItem(runEnd!);
+    assert.equal(item.type === "tool_call" ? item.status : undefined, "completed");
+  });
+
+  it("validates todo/write payloads, deduplicates identical snapshots, and preserves lastTodos across malformed events", () => {
+    const projector = new TimelineProjector("paseo-session");
+    const initialTodos = [
+      { content: "Task A", status: "in_progress" },
+      { content: "Task B", status: "pending" },
+    ];
+    assert.equal(projector.projectEvent(todoWrite(1, { todos: initialTodos })).length, 1);
+
+    // Consecutive identical snapshot (after trimming) is skipped.
+    assert.deepEqual(
+      projector.projectEvent(
+        todoWrite(2, {
+          todos: [
+            { content: " Task A ", status: "in_progress" },
+            { content: "Task B", status: "pending" },
+          ],
+        }),
+      ),
+      [],
+    );
+
+    // Malformed snapshots are silently ignored without disturbing lastTodos.
+    for (const badData of [
+      {},
+      { todos: "not-an-array" },
+      { todos: [null] },
+      { todos: [{ content: "   ", status: "pending" }] },
+      { todos: [{ content: "Task A", status: "invalid" }] },
+      {
+        todos: [
+          { content: "Dup", status: "pending" },
+          { content: " Dup ", status: "completed" },
+        ],
+      },
+    ]) {
+      assert.deepEqual(projector.projectEvent(todoWrite(3, badData)), []);
+    }
+    // Re-emitting the previous valid snapshot still deduplicates, proving lastTodos stayed intact.
+    assert.deepEqual(projector.projectEvent(todoWrite(4, { todos: initialTodos })), []);
+
+    // Reordering or inserting emits with stable content ids.
+    const [reordered] = projector.projectEvent(
+      todoWrite(5, {
+        todos: [
+          { content: "Task X", status: "pending" },
+          { content: "Task B", status: "pending" },
+          { content: "Task A", status: "completed" },
+        ],
+      }),
+    );
+    assert.deepEqual(timelineItem(reordered!), {
+      type: "todo",
+      id: "todo:5",
+      items: [
+        { id: "Task X", text: "Task X", status: "pending", completed: false },
+        { id: "Task B", text: "Task B", status: "pending", completed: false },
+        { id: "Task A", text: "Task A", status: "completed", completed: true },
+      ],
+    });
+  });
+
+  it("keeps todos across turn boundaries, supports explicit clear, and leaves team/task separate", () => {
+    const projector = new TimelineProjector("paseo-session");
+    const snapshot = [{ content: "Task A", status: "in_progress" }];
+    assert.equal(projector.projectEvent(todoWrite(1, { todos: snapshot })).length, 1);
+
+    assert.deepEqual(
+      projector.projectEvent({ type: "turn/start", seq: 2, time: 102, data: { turn: 2 } }),
+      [],
+    );
+    assert.deepEqual(
+      projector.projectEvent({ type: "turn/end", seq: 3, time: 103, data: { turn: 2, reason: { kind: "completed" } } }),
+      [],
+    );
+    // Re-emitting the same snapshot after turn boundaries still deduplicates, proving lastTodos was not cleared.
+    assert.deepEqual(projector.projectEvent(todoWrite(4, { todos: snapshot })), []);
+
+    assert.deepEqual(
+      projector.projectEvent({
+        type: "team/task",
+        seq: 5,
+        time: 105,
+        data: {
+          version: 2,
+          teamId: "root",
+          task: {
+            id: "task-1",
+            revision: 1,
+            subject: "Shared task",
+            description: "Desc",
+            status: "pending",
+            blockedBy: [],
+            writeScopes: [],
+          },
+        },
+      }),
+      [],
+    );
+    const [teamTool] = projector.projectEvent(
+      toolCall(6, "team-1", "team_task_create", '{"subject":"Shared task"}'),
+    );
+    assert.equal(timelineItem(teamTool!).type, "tool_call");
+
+    // Explicit clear emits empty list, and repeating empty list is deduplicated.
+    const [cleared] = projector.projectEvent(todoWrite(7, { todos: [] }));
+    assert.deepEqual(timelineItem(cleared!), { type: "todo", id: "todo:7", items: [] });
+    assert.deepEqual(projector.projectEvent(todoWrite(8, { todos: [] })), []);
   });
 });

@@ -4404,3 +4404,259 @@ test("keeps buffered ambiguous child events gated until opened and discards unop
     assert.equal(clock.pendingCount(), 0);
   }
 });
+
+test("flushes coalesced stream before todo/write and does not seed lastTodos on history skip", async () => {
+  const clock = createFakeClock(20_000);
+  const bridge = new FakeBridge();
+  bridge.openedEvents = [
+    {
+      type: "todo/write",
+      seq: 1,
+      time: clock.now(),
+      data: {
+        todos: [
+          { content: "Step 1", status: "completed" },
+          { content: "Step 2", status: "pending" },
+        ],
+      },
+    },
+  ];
+  const provider = createDshProvider({
+    createBridge: async () => bridge,
+    detectDshVersion: noVersionWarning,
+    streamCoalesce: { windowMs: 120, timers: clock.timers, now: clock.now },
+  });
+  const connection = await provider.connect({
+    versions: [1],
+    capabilities: ["prompt.message", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open-skip",
+      sessionId: "paseo-skip",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+    await tick();
+    await tick();
+    assert.equal(
+      events.some((e) => e.type === "timeline.item" && e.sessionId === "paseo-skip" && e.item.type === "todo"),
+      false,
+    );
+
+    // Buffered text inside the 120ms coalescer window must flush before todo/write emits.
+    bridge.notify("session.stream", {
+      sessionId: "native-new",
+      frame: { type: "start", attemptId: "a1", revision: 0, turn: 1, step: 1 },
+    });
+    bridge.notify("session.stream", {
+      sessionId: "native-new",
+      frame: { type: "chunk", attemptId: "a1", revision: 1, index: 0, time: clock.now(), chunk: { type: "text-delta", index: 0, text: "Working" } },
+    });
+    clock.advanceBy(10);
+    bridge.notify("session.stream", {
+      sessionId: "native-new",
+      frame: { type: "chunk", attemptId: "a1", revision: 2, index: 1, time: clock.now(), chunk: { type: "text-delta", index: 0, text: " now" } },
+    });
+    assert.equal(clock.pendingCount(), 1);
+    // Identical to the unshown history in openedEvents: must still emit because seed() does not seed lastTodos.
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: {
+        type: "todo/write",
+        seq: 2,
+        time: clock.now(),
+        data: {
+          todos: [
+            { content: "Step 1", status: "completed" },
+            { content: "Step 2", status: "pending" },
+          ],
+        },
+      },
+      images: [],
+    });
+    assert.equal(clock.pendingCount(), 0);
+    const rootTimeline = events.filter(
+      (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+        e.type === "timeline.item" && e.sessionId === "paseo-skip",
+    );
+    const textIdx = rootTimeline.findIndex((e) => e.item.type === "assistant_message" && e.item.text === " now");
+    const todoIdx = rootTimeline.findIndex((e) => e.item.type === "todo");
+    assert.ok(textIdx >= 0 && todoIdx > textIdx);
+  } finally {
+    await connection.close();
+    assert.equal(clock.pendingCount(), 0);
+  }
+});
+
+test("replays historical todo/write snapshots without emitting todo_write tool cards", async () => {
+  const replayBridge = new FakeBridge();
+  replayBridge.openedEvents = [
+    {
+      type: "tool/call",
+      seq: 1,
+      time: 1_000,
+      data: { callId: "r-call", name: "todo_write", arguments: '{"todos":[{"content":"A","status":"pending"}]}' },
+    },
+    {
+      type: "todo/write",
+      seq: 2,
+      time: 1_001,
+      data: { todos: [{ content: "A", status: "pending" }] },
+    },
+    {
+      type: "tool/result",
+      seq: 3,
+      time: 1_002,
+      data: { message: { toolCallId: "r-call", content: [{ type: "text", text: "Updated" }] } },
+    },
+    {
+      type: "todo/write",
+      seq: 4,
+      time: 1_003,
+      data: { todos: [{ content: "A", status: "completed" }] },
+    },
+  ];
+  const provider = createDshProvider({
+    createBridge: async () => replayBridge,
+    detectDshVersion: noVersionWarning,
+  });
+  const connection = await provider.connect({
+    versions: [1],
+    capabilities: ["prompt.message", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open-replay",
+      sessionId: "paseo-replay",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      persistence: { version: 1, data: { dshSessionId: "native-replay" } },
+      history: "replay",
+    });
+    await tick();
+    await tick();
+    assert.equal(events.some((e) => e.type === "request.failed"), false);
+    assert.equal(events.some((e) => e.type === "session.ready"), true);
+    const replayedTimeline = events.filter(
+      (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+        e.type === "timeline.item" && e.sessionId === "paseo-replay",
+    );
+    assert.equal(replayedTimeline.some((e) => e.item.type === "tool_call"), false);
+    const replayedTodos = replayedTimeline.filter((e) => e.item.type === "todo");
+    assert.deepEqual(
+      replayedTodos.map((e) => (e.item.type === "todo" ? e.item.items[0]?.status : undefined)),
+      ["pending", "completed"],
+    );
+  } finally {
+    await connection.close();
+  }
+});
+
+test("isolates subagent and subagent_fork todo/write events and suppresses them without session.subsession", async () => {
+  for (const subsessionsEnabled of [true, false]) {
+    const bridge = new FakeBridge();
+    const provider = createDshProvider({
+      createBridge: async () => bridge,
+      detectDshVersion: noVersionWarning,
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: subsessionsEnabled
+        ? ["prompt.message", "session.persistence", "session.subsession"]
+        : ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-root",
+        sessionId: "paseo-root",
+        config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await tick();
+      await tick();
+
+      // Standard subagent child whose first visible event is todo/write.
+      bridge.notify("session.child", {
+        sessionId: "child-todo",
+        parentSessionId: "native-new",
+        cwd: "/repo",
+        agentPreset: "standard",
+        label: "Researcher",
+      });
+      bridge.notify("session.event", {
+        sessionId: "child-todo",
+        event: {
+          type: "tool/call",
+          seq: 1,
+          time: 1_000,
+          data: { callId: "child-todo-call", name: "todo_write", arguments: '{"todos":[{"content":"Inspect","status":"in_progress"}]}' },
+        },
+        images: [],
+      });
+      assert.equal(events.some((e) => e.type === "session.opened" && e.sessionId === "child-todo"), false);
+
+      bridge.notify("session.event", {
+        sessionId: "child-todo",
+        event: {
+          type: "todo/write",
+          seq: 2,
+          time: 1_001,
+          data: { todos: [{ content: "Inspect", status: "in_progress" }] },
+        },
+        images: [],
+      });
+
+      // Forked subagent child (`subagent_fork`, provider: "fork") writing its own todo snapshot.
+      bridge.notify("session.child", {
+        sessionId: "child-fork",
+        parentSessionId: "native-new",
+        cwd: "/repo",
+        provider: "fork",
+        label: "Verifier",
+      });
+      bridge.notify("session.event", {
+        sessionId: "child-fork",
+        event: {
+          type: "todo/write",
+          seq: 5,
+          time: 1_002,
+          data: { todos: [{ content: "Verify fork", status: "pending" }] },
+        },
+        images: [],
+      });
+
+      // Root never receives child todos regardless of host subsession support.
+      assert.equal(
+        events.some((e) => e.type === "timeline.item" && e.sessionId === "paseo-root" && e.item.type === "todo"),
+        false,
+      );
+
+      for (const childId of ["child-todo", "child-fork"]) {
+        const openedIdx = events.findIndex((e) => e.type === "session.opened" && e.sessionId === childId);
+        const todoIdx = events.findIndex(
+          (e) => e.type === "timeline.item" && e.sessionId === childId && e.item.type === "todo",
+        );
+        if (subsessionsEnabled) {
+          assert.ok(openedIdx >= 0 && todoIdx > openedIdx);
+        } else {
+          assert.equal(openedIdx, -1);
+          assert.equal(todoIdx, -1);
+        }
+      }
+    } finally {
+      await connection.close();
+    }
+  }
+});
