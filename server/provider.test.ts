@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, test } from "node:test";
 import type { ProviderEvent, ProviderInput } from "@getpaseo/plugin/server/provider";
 import type { BridgeInitializeResult, BridgeMethods, BridgeNotifications, BridgeUsage, QuestionAnswer, QuestionItem } from "../shared/bridge-protocol.js";
-import type { DshBridge, SessionLaunch } from "./bridge-client.js";
+import { BridgeRequestTimeoutError, SESSION_COMMAND_TIMEOUT_MS, type DshBridge, type SessionLaunch } from "./bridge-client.js";
 import { DEFAULT_PROFILE } from "../shared/profile.js";
 import { PLUGIN_VERSION } from "./plugin-version.js";
 import { createDshProvider, validateSessionConfig } from "./provider.js";
@@ -52,6 +52,20 @@ class FakeBridge implements DshBridge {
   steerGate?: Promise<void>;
   /** When set, `session.prompt` waits on it before returning, to interleave native events. */
   promptGate?: Promise<void>;
+  /** When set, `session.command` waits on it after `command/run` and before `command/done` and the result. */
+  commandGate?: Promise<void>;
+  /** When set, `session.cancel` waits on it before returning or failing. */
+  cancelGate?: Promise<void>;
+  /** Rejects `session.cancel` after its gate. */
+  cancelFailure?: Error;
+  /** Rejects `session.command` after the gate; by default no `command/done` event is emitted. */
+  commandFailure?: Error;
+  /** Whether a resolved `session.command` emits `command/done` before its result; rejections emit none. */
+  emitCommandDone = true;
+  /** Overrides the resolved `session.command` result; otherwise commands follow the default behavior. */
+  commandResult?: BridgeMethods["session.command"]["result"];
+  /** Overrides the slash command list when set. */
+  commands?: BridgeMethods["session.commands"]["result"]["commands"];
   /** When set, `session.open` waits on it before returning, like a slow native open. */
   openGate?: Promise<void>;
   /** When set, `session.close` waits on it before returning, like a slow native teardown. */
@@ -83,6 +97,11 @@ class FakeBridge implements DshBridge {
     if (this.terminalError) throw this.terminalError;
     if (this.failures.has(method)) throw new Error(`${method} failed`);
     if (method === "session.can_stop_runtime") return { canStop: this.canStop } as BridgeMethods[Name]["result"];
+    if (method === "session.cancel") {
+      if (this.cancelGate) await this.cancelGate;
+      if (this.cancelFailure) throw this.cancelFailure;
+      return {} as BridgeMethods[Name]["result"];
+    }
     if (method === "session.open" && this.openGate) await this.openGate;
     if (method === "session.close") {
       this.closeEntered?.();
@@ -97,7 +116,7 @@ class FakeBridge implements DshBridge {
       return {
         sessionId: open.sessionId ?? "native-new",
         cwd: open.cwd,
-        model: this.initialized.catalog.defaultModel,
+        model: open.model ?? this.initialized.catalog.defaultModel,
         preset: "default",
         permissionPreset: open.permissionPreset ?? "read-only",
         ...(this.initialized.capabilities.teamMode && !this.omitTeamModeResult
@@ -135,6 +154,7 @@ class FakeBridge implements DshBridge {
         throw new Error("prompt failed");
       }
       if (this.promptGate) await this.promptGate;
+      if (this.terminalError) throw this.terminalError;
       this.notify("session.status", { sessionId: "native-new", status: "running" });
       if (this.completePromptSynchronously) {
         this.notify("session.status", { sessionId: "native-new", status: "idle" });
@@ -143,10 +163,12 @@ class FakeBridge implements DshBridge {
     }
     if (method === "session.steer") {
       if (this.steerGate) await this.steerGate;
+      if (this.terminalError) throw this.terminalError;
       return { messageId: "native-steer" } as BridgeMethods[Name]["result"];
     }
     if (method === "session.list") return { sessions: this.listedSessions } as BridgeMethods[Name]["result"];
     if (method === "session.commands") {
+      if (this.commands) return { commands: this.commands } as BridgeMethods[Name]["result"];
       return {
         commands: [
           { name: "compact", description: "Compact history", kind: "command" },
@@ -164,11 +186,37 @@ class FakeBridge implements DshBridge {
         event: { type: "command/run", seq: 10, time: 1, data: { commandId: "c1", name: command.name, args: "" } },
         images: [],
       });
-      this.notify("session.event", {
-        sessionId: "native-new",
-        event: { type: "command/done", seq: 11, time: 2, data: { commandId: "c1", kind: "success", text: "Compacted 3 history items." } },
-        images: [],
-      });
+      if (this.commandGate) await this.commandGate;
+      if (this.terminalError) throw this.terminalError;
+      if (this.commandFailure) {
+        throw this.commandFailure;
+      }
+      if (this.commandResult) {
+        if (this.emitCommandDone) {
+          this.notify("session.event", {
+            sessionId: "native-new",
+            event: {
+              type: "command/done",
+              seq: 11,
+              time: 2,
+              data: {
+                commandId: "c1",
+                kind: this.commandResult.kind,
+                ...(this.commandResult.text ? { text: this.commandResult.text } : {}),
+              },
+            },
+            images: [],
+          });
+        }
+        return this.commandResult as BridgeMethods[Name]["result"];
+      }
+      if (this.emitCommandDone) {
+        this.notify("session.event", {
+          sessionId: "native-new",
+          event: { type: "command/done", seq: 11, time: 2, data: { commandId: "c1", kind: "success", text: "Compacted 3 history items." } },
+          images: [],
+        });
+      }
       if (command.name === "plan") {
         this.notify("session.event", {
           sessionId: "native-new",
@@ -234,6 +282,10 @@ describe("dsh provider", () => {
     });
     await tick();
     await tick();
+    assert.equal(
+      bridge.calls.find((call) => call.method === "session.command")?.timeoutMs,
+      SESSION_COMMAND_TIMEOUT_MS,
+    );
     assert.ok(events.some((event) =>
       event.type === "timeline.item" && event.item.type === "user_message" &&
       event.item.text === "/compact" && event.item.clientMessageId === "client-c"));
@@ -254,6 +306,803 @@ describe("dsh provider", () => {
       bridge.calls.filter((call) => call.method === "session.prompt").map((call) => call.params),
       [{ sessionId: "native-new", content: [{ type: "text", text: "/review src/a.ts" }] }],
     );
+    await connection.close();
+  });
+
+  it("acknowledges a long command after the grace window, frees the lane, and settles one synthetic turn", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    const { connection, events } = await openSession(bridge, [
+      "prompt.message",
+      "prompt.command",
+      "prompt.steer",
+      "session.metrics",
+      "session.can_stop_runtime",
+    ]);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-long", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    assert.equal(events.some((event) => event.type === "session.prompt_result"), false);
+
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    const result = events.find((event) => event.type === "session.prompt_result" && event.clientMessageId === "client-long");
+    assert.deepEqual(result?.type === "session.prompt_result" ? result.result : undefined, {
+      type: "turn",
+      turnId: "dsh-command-client-long",
+    });
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => `${event.turnId}:${event.state}`),
+      ["dsh-command-client-long:started"],
+    );
+    // Maintenance keeps the public agent status idle; that alone must not end the turn.
+    bridge.notify("session.status", { sessionId: "native-new", status: "idle" });
+    await flushTicks();
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => `${event.turnId}:${event.state}`),
+      ["dsh-command-client-long:started"],
+    );
+
+    // New prompts, steers and runtime reclaim stay blocked while the synthetic turn is active.
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-next", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "next" }] } },
+    });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-steer", delivery: "steer", input: { type: "message", content: [{ type: "text", text: "steer" }] } },
+    });
+    await connection.send({ type: "session.can_stop_runtime", requestId: "stop-long", sessionId: "paseo-1" });
+    await flushTicks();
+    const promptResults = events.filter(
+      (event): event is Extract<ProviderEvent, { type: "session.prompt_result" }> => event.type === "session.prompt_result",
+    );
+    assert.deepEqual(
+      promptResults.map((event) => [event.clientMessageId, event.result]),
+      [
+        ["client-long", { type: "turn", turnId: "dsh-command-client-long" }],
+        ["client-next", { type: "failed", error: { message: "A DSH turn is already running" } }],
+        ["client-steer", { type: "failed", error: { message: "Wait for the running DSH command to finish" } }],
+      ],
+    );
+    assert.equal(bridge.calls.some((call) => call.method === "session.prompt" || call.method === "session.steer"), false);
+    const safety = events.find((event) => event.type === "session.can_stop_runtime");
+    assert.equal(safety?.type === "session.can_stop_runtime" && safety.canStop, false);
+
+    bridge.commands = [
+      { name: "compact", description: "Compact history", kind: "command" },
+      { name: "new", description: "New command", kind: "command" },
+    ];
+    gate.resolve();
+    await flushTicks(4);
+    const turns = events.filter((event) => event.type === "session.turn");
+    assert.deepEqual(turns.map((event) => `${event.turnId}:${event.state}`), [
+      "dsh-command-client-long:started",
+      "dsh-command-client-long:completed",
+    ]);
+    const completed = turns[1];
+    assert.equal(completed?.type === "session.turn" && completed.metrics, undefined);
+    assert.equal(
+      events.filter((event) => event.type === "session.prompt_result" && event.clientMessageId === "client-long").length,
+      1,
+    );
+    assert.equal(events.some((event) => event.type === "session.metrics"), false);
+    const refreshed = events.filter((event) => event.type === "session.commands").at(-1);
+    assert.deepEqual(
+      refreshed?.type === "session.commands" && refreshed.commands.map((command) => command.name),
+      ["compact", "new"],
+    );
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-after-long", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "after" }] } },
+    });
+    await flushTicks();
+    assert.ok(bridge.calls.some((call) => call.method === "session.prompt"));
+    await connection.close();
+  });
+
+  it("settles an error command result after acknowledgment as a completed synthetic turn", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    bridge.commandResult = { kind: "error", text: "Compaction could not produce a useful summary.", running: false };
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-error", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    gate.resolve();
+    await flushTicks(4);
+
+    const promptResults = events.filter((event) => event.type === "session.prompt_result");
+    assert.deepEqual(
+      promptResults.map((event) => event.type === "session.prompt_result" ? event.result : undefined),
+      [{ type: "turn", turnId: "dsh-command-client-error" }],
+    );
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "completed"],
+    );
+    assert.ok(events.some((event) =>
+      event.type === "timeline.item" && event.item.type === "notification" &&
+      event.item.level === "error" && event.item.message === "Compaction could not produce a useful summary."));
+    await connection.close();
+  });
+
+  it("settles a timed-out command after acknowledgment even when the cancel request fails", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge(new Set(["session.cancel"]));
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    bridge.commandFailure = new BridgeRequestTimeoutError("session.command");
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-timeout", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    bridge.commands = [{ name: "compact", description: "Compact history", kind: "command" }];
+    gate.resolve();
+    await flushTicks(4);
+
+    const promptResults = events.filter((event) => event.type === "session.prompt_result");
+    assert.deepEqual(
+      promptResults.map((event) => event.type === "session.prompt_result" ? event.result : undefined),
+      [{ type: "turn", turnId: "dsh-command-client-timeout" }],
+    );
+    const turns = events.filter((event) => event.type === "session.turn");
+    assert.deepEqual(turns.map((event) => event.state), ["started", "failed"]);
+    assert.deepEqual(
+      turns[1]?.type === "session.turn" ? turns[1].error : undefined,
+      { message: "DSH bridge request timed out: session.command" },
+    );
+    assert.ok(bridge.calls.some((call) =>
+      // The provider's bounded 5-second best-effort cancel request.
+      call.method === "session.cancel" && call.timeoutMs === 5_000));
+    const refreshed = events.filter((event) => event.type === "session.commands").at(-1);
+    assert.deepEqual(
+      refreshed?.type === "session.commands" && refreshed.commands.map((command) => command.name),
+      ["compact"],
+    );
+    await connection.close();
+  });
+
+  it("settles a canceled command immediately after acknowledgment and ignores its late result", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-cancel", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    await connection.send({ type: "session.interrupt", requestId: "int-after", sessionId: "paseo-1" });
+    await flushTicks();
+
+    const oldTurn = "dsh-command-client-cancel";
+    assert.deepEqual(
+      events
+        .filter((event): event is Extract<ProviderEvent, { type: "session.turn" }> =>
+          event.type === "session.turn" && event.turnId === oldTurn)
+        .map((event) => event.state),
+      ["started", "canceled"],
+    );
+    assert.ok(events.some((event) => event.type === "request.completed" && event.requestId === "int-after"));
+
+    // Canceling the synthetic turn releases the session for the next prompt right away.
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-next-after-cancel", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "next" }] } },
+    });
+    await flushTicks();
+    assert.ok(bridge.calls.some((call) => call.method === "session.prompt"));
+    assert.ok(events.some((event) =>
+      event.type === "session.prompt_result" && event.clientMessageId === "client-next-after-cancel" &&
+      event.result.type === "turn"));
+
+    gate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events
+        .filter((event): event is Extract<ProviderEvent, { type: "session.turn" }> =>
+          event.type === "session.turn" && event.turnId === oldTurn)
+        .map((event) => event.state),
+      ["started", "canceled"],
+    );
+    assert.equal(
+      events.filter((event) => event.type === "session.prompt_result" && event.clientMessageId === "client-cancel").length,
+      1,
+    );
+    await connection.close();
+  });
+
+  it("keeps the pre-ack failure path and clears cancellation before the next command", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const firstGate = deferred<void>();
+    bridge.commandGate = firstGate.promise;
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-before", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    await connection.send({ type: "session.interrupt", requestId: "int-before", sessionId: "paseo-1" });
+    await flushTicks();
+    bridge.commandFailure = new Error("aborted");
+    firstGate.resolve();
+    await flushTicks(4);
+
+    const beforeResults = events.filter((event) => event.type === "session.prompt_result");
+    assert.deepEqual(
+      beforeResults.map((event) => event.type === "session.prompt_result" ? [event.clientMessageId, event.result] : []),
+      [["client-before", { type: "failed", error: { message: "aborted" } }]],
+    );
+    assert.equal(events.some((event) => event.type === "session.turn"), false);
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    assert.equal(events.some((event) => event.type === "session.turn"), false);
+
+    const secondGate = deferred<void>();
+    bridge.commandGate = secondGate.promise;
+    bridge.commandFailure = undefined;
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-after", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    assert.ok(events.some((event) =>
+      event.type === "session.prompt_result" && event.clientMessageId === "client-after" &&
+      event.result.type === "turn" && event.result.turnId === "dsh-command-client-after"));
+    secondGate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "completed"],
+    );
+    await connection.close();
+  });
+
+  it("keeps a command-woken real DSH turn active and measures elapsed from DSH turn events", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    const { connection, events } = await openSession(bridge, ["prompt.message", "prompt.command", "session.metrics"]);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-wake", delivery: "auto", input: { type: "command", name: "goal", arguments: "ship it" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+    gate.resolve();
+    await flushTicks();
+    // The goal command woke the agent but has not ended yet.
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "turn/start", seq: 30, time: 1_700_000_000, data: { turn: 1 } },
+      images: [],
+    });
+    bridge.notify("session.usage", {
+      sessionId: "native-new",
+      usage: { inputTokens: 1000, cachedInputTokens: 1000, cacheWriteTokens: 0, outputTokens: 100 },
+    });
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "turn/end", seq: 31, time: 1_700_000_006, data: { turn: 1, reason: { kind: "completed" } } },
+      images: [],
+    });
+    await flushTicks();
+
+    const turns = events.filter((event) => event.type === "session.turn");
+    assert.deepEqual(turns.map((event) => event.state), ["started", "completed"]);
+    const completed = turns[1];
+    assert.equal(
+      completed?.type === "session.turn" && completed.metrics?.find((metric) => metric.label === "Elapsed")?.value,
+      "6.0s",
+    );
+    const sessionMetrics = events.filter((event) => event.type === "session.metrics").at(-1);
+    assert.deepEqual(
+      sessionMetrics?.type === "session.metrics" && sessionMetrics.metrics.find((metric) => metric.label === "Turns"),
+      { label: "Turns", value: "1" },
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  it("settles a deferred real turn after the grace acknowledgment without duplicating turns", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    const { connection, events } = await openSession(bridge, ["prompt.message", "prompt.command", "session.metrics"]);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-deferred", delivery: "auto", input: { type: "command", name: "goal", arguments: "later" } },
+    });
+    await tick();
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "turn/start", seq: 30, time: 1_700_000_000, data: { turn: 1 } },
+      images: [],
+    });
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "turn/end", seq: 31, time: 1_700_000_004, data: { turn: 1, reason: { kind: "completed" } } },
+      images: [],
+    });
+    await tick();
+    assert.equal(events.some((event) => event.type === "session.prompt_result"), false);
+    assert.equal(events.some((event) => event.type === "session.turn"), false);
+
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    const turns = events.filter((event) => event.type === "session.turn");
+    assert.deepEqual(turns.map((event) => event.state), ["started", "completed"]);
+    const completed = turns[1];
+    assert.equal(
+      completed?.type === "session.turn" && completed.metrics?.find((metric) => metric.label === "Elapsed")?.value,
+      "4.0s",
+    );
+    gate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "completed"],
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  it("closes a session with a synthetic command turn active without a late duplicate", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-close", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    await connection.send({ type: "session.close", requestId: "close-1", sessionId: "paseo-1" });
+    await flushTicks();
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "canceled"],
+    );
+    assert.ok(events.some((event) => event.type === "session.closed"));
+    gate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "canceled"],
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  it("fails a pending command before and after acknowledgment without duplicate terminals", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const beforeBridge = new FakeBridge();
+    const beforeGate = deferred<void>();
+    beforeBridge.commandGate = beforeGate.promise;
+    const before = await openSession(beforeBridge);
+    await before.connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-fail-before", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    beforeBridge.fail(new Error("before bridge died"));
+    await flushTicks();
+    beforeGate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      before.events.filter((event) => event.type === "session.prompt_result").map((event) =>
+        event.type === "session.prompt_result" ? event.result : undefined),
+      [{ type: "failed", error: { message: "before bridge died" } }],
+    );
+    assert.equal(before.events.some((event) => event.type === "session.turn"), false);
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    assert.equal(before.events.some((event) => event.type === "session.turn"), false);
+    await before.connection.close();
+
+    const afterBridge = new FakeBridge();
+    const afterGate = deferred<void>();
+    afterBridge.commandGate = afterGate.promise;
+    const after = await openSession(afterBridge);
+    await after.connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-fail-after", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    afterBridge.fail(new Error("after bridge died"));
+    await flushTicks();
+    assert.deepEqual(
+      after.events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "failed"],
+    );
+    afterGate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      after.events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "failed"],
+    );
+    assert.equal(after.events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await after.connection.close();
+  });
+
+  it("closes a session with a pending command before acknowledgment without starting a turn", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-close-before", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    await connection.send({ type: "session.close", requestId: "close-before", sessionId: "paseo-1" });
+    await flushTicks();
+    assert.ok(events.some((event) => event.type === "session.closed"));
+    assert.ok(events.some((event) => event.type === "request.completed" && event.requestId === "close-before"));
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    assert.equal(events.some((event) => event.type === "session.turn"), false);
+
+    bridge.commandFailure = new Error("bridge exited before session.close");
+    gate.resolve();
+    await flushTicks(4);
+    assert.equal(events.some((event) => event.type === "session.turn"), false);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.prompt_result").map((event) =>
+        event.type === "session.prompt_result" ? event.result : undefined),
+      [{ type: "failed", error: { message: "bridge exited before session.close" } }],
+    );
+    await connection.close();
+  });
+
+  it("keeps the command turn active when the cancel request fails", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge(new Set(["session.cancel"]));
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-cancel-failed", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    await connection.send({ type: "session.interrupt", requestId: "int-fail", sessionId: "paseo-1" });
+    await flushTicks();
+
+    assert.ok(events.some((event) => event.type === "request.failed" && event.requestId === "int-fail"));
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+    gate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "completed"],
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  it("acknowledges a pending command while a cancel request is in flight and later fails", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const commandGate = deferred<void>();
+    const cancelGate = deferred<void>();
+    bridge.commandGate = commandGate.promise;
+    bridge.cancelGate = cancelGate.promise;
+    bridge.cancelFailure = new Error("cancel failed");
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-cancel-race", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    await connection.send({ type: "session.interrupt", requestId: "int-race", sessionId: "paseo-1" });
+    await connection.send({ type: "session.interrupt", requestId: "int-repeat", sessionId: "paseo-1" });
+    await tick();
+    assert.equal(bridge.calls.filter(call => call.method === "session.cancel").length, 1);
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    assert.ok(events.some((event) =>
+      event.type === "session.prompt_result" && event.clientMessageId === "client-cancel-race" &&
+      event.result.type === "turn"));
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+
+    cancelGate.resolve();
+    await flushTicks();
+    assert.ok(events.some((event) => event.type === "request.failed" && event.requestId === "int-race"));
+    assert.ok(events.some((event) => event.type === "request.failed" && event.requestId === "int-repeat"));
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+    commandGate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "completed"],
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  for (const failure of [false, true]) {
+    it(`isolates a late cancel ${failure ? "failure" : "success"} from the next command`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const bridge = new FakeBridge();
+      const { connection, events } = await openSession(bridge);
+      const sessionId = "paseo-1";
+      const start = async (clientMessageId: string, gate: Promise<void>) => {
+        bridge.commandGate = gate;
+        await connection.send({
+          type: "session.prompt", sessionId,
+          prompt: { clientMessageId, delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+        });
+        await tick();
+      };
+      const cancel = async (requestId: string, gate: Promise<void>) => {
+        bridge.cancelGate = gate;
+        await connection.send({ type: "session.interrupt", requestId, sessionId });
+        await flushTicks();
+      };
+      const states = () => events.flatMap(event =>
+        event.type === "session.turn" && event.turnId === "dsh-command-second" ? [event.state] : []);
+
+      const first = deferred<void>();
+      const firstCancel = deferred<void>();
+      await start("first", first.promise);
+      t.mock.timers.tick(2_000);
+      await flushTicks();
+      await cancel("stop-first", firstCancel.promise);
+      first.resolve();
+      await flushTicks(4);
+
+      const second = deferred<void>();
+      const secondCancel = deferred<void>();
+      await start("second", second.promise);
+      if (failure) await cancel("stop-second", secondCancel.promise);
+      t.mock.timers.tick(2_000);
+      await flushTicks();
+      if (failure) firstCancel.reject(new Error("first cancel failed"));
+      else firstCancel.resolve();
+      await flushTicks();
+      const response = failure ? "request.failed" : "request.completed";
+      assert.ok(events.some(event => event.type === response && event.requestId === "stop-first"));
+      assert.deepEqual(states(), ["started"]);
+
+      second.resolve();
+      await flushTicks(4);
+      const expected = ["started", failure ? "canceled" : "completed"];
+      assert.deepEqual(states(), expected);
+      secondCancel.resolve();
+      await flushTicks();
+      assert.deepEqual(states(), expected);
+      await connection.close();
+    });
+  }
+
+  for (const delay of [1_000, 2_000]) {
+    it(`preserves a real turn when its command rejects after ${delay} ms`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const bridge = new FakeBridge();
+      const gate = deferred<void>();
+      bridge.commandGate = gate.promise;
+      bridge.commandFailure = new Error("command handler failed");
+      const { connection, events } = await openSession(bridge, ["prompt.message", "prompt.command", "session.metrics"]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-1",
+        prompt: { clientMessageId: "client-real-error", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+      });
+      await tick();
+      t.mock.timers.tick(delay);
+      await flushTicks();
+      bridge.notify("session.event", {
+        sessionId: "native-new",
+        event: { type: "turn/start", seq: 30, time: 1_700_000_000, data: { turn: 1 } },
+        images: [],
+      });
+      gate.resolve();
+      await flushTicks(4);
+      assert.deepEqual(
+        events.filter((event) => event.type === "session.turn").map((event) => event.state),
+        ["started"],
+      );
+      bridge.notify("session.event", {
+        sessionId: "native-new",
+        event: { type: "turn/end", seq: 31, time: 1_700_000_003, data: { turn: 1, reason: { kind: "completed" } } },
+        images: [],
+      });
+      await flushTicks();
+      const turns = events.filter((event) => event.type === "session.turn");
+      assert.deepEqual(turns.map((event) => event.state), ["started", "completed"]);
+      const completed = turns[1];
+      assert.equal(
+        completed?.type === "session.turn" && completed.metrics?.find((metric) => metric.label === "Elapsed")?.value,
+        "3.0s",
+      );
+      assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+      await connection.close();
+    });
+  }
+
+  it("keeps an acknowledged command turn open when command/done arrives before the RPC", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    bridge.emitCommandDone = false;
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-done-early", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "command/done", seq: 11, time: 2, data: { commandId: "c1", kind: "success", text: "Compacted 3 history items." } },
+      images: [],
+    });
+    await flushTicks();
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+    assert.ok(events.some((event) =>
+      event.type === "timeline.item" && event.item.type === "notification" &&
+      event.item.message === "Compacted 3 history items."));
+    gate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "completed"],
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  it("reports a command as a turn when DSH started a turn before the RPC returned", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    bridge.commandResult = { kind: "success", text: "Started.", running: false };
+    const { connection, events } = await openSession(bridge, ["prompt.message", "prompt.command", "session.metrics"]);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-woke-early", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "turn/start", seq: 30, time: 1_700_000_000, data: { turn: 1 } },
+      images: [],
+    });
+    gate.resolve();
+    await flushTicks(4);
+
+    const result = events.find((event) =>
+      event.type === "session.prompt_result" && event.clientMessageId === "client-woke-early");
+    assert.deepEqual(result?.type === "session.prompt_result" ? result.result : undefined, {
+      type: "turn",
+      turnId: "dsh-command-client-woke-early",
+    });
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "turn/end", seq: 31, time: 1_700_000_002, data: { turn: 1, reason: { kind: "completed" } } },
+      images: [],
+    });
+    await flushTicks();
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "completed"],
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  it("releases the dispatch when session.command throws synchronously", async () => {
+    const bridge = new FakeBridge();
+    const throwing = Object.create(bridge) as FakeBridge;
+    const original = bridge.request.bind(bridge);
+    Object.defineProperty(throwing, "request", {
+      value: (method: keyof BridgeMethods, params: never, timeoutMs?: number) => {
+        if (method === "session.command") throw new Error("sync command failure");
+        return original(method, params, timeoutMs);
+      },
+    });
+    const { connection, events } = await openSession(throwing);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-sync", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.prompt_result").map((event) =>
+        event.type === "session.prompt_result" ? event.result : undefined),
+      [{ type: "failed", error: { message: "sync command failure" } }],
+    );
+    assert.equal(events.some((event) => event.type === "session.turn"), false);
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-after-sync", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "next" }] } },
+    });
+    await flushTicks();
+    assert.ok(bridge.calls.some((call) => call.method === "session.prompt"));
     await connection.close();
   });
 
@@ -605,6 +1454,10 @@ describe("dsh provider", () => {
       name: "plan",
       arguments: "",
     });
+    assert.equal(
+      bridge.calls.find((call) => call.method === "session.command")?.timeoutMs,
+      undefined,
+    );
     assert.equal(planSetting()?.value, true);
     // Approving a plan exits plan mode on the DSH side.
     bridge.notify("session.event", {
@@ -2168,6 +3021,10 @@ function tick(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+async function flushTicks(count = 3): Promise<void> {
+  for (let index = 0; index < count; index += 1) await tick();
+}
+
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (error: unknown) => void;
@@ -2767,6 +3624,256 @@ describe("plan review permissions", () => {
       } finally { await connection.close(); }
     });
   }
+});
+
+describe("dsh provider model catalog and fallback", () => {
+  it("maps listed catalog models and the advertised default id", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [{
+      id: "account/chat",
+      provider: "account",
+      model: "chat",
+      name: "Chat",
+      providerName: "Account",
+      reasoningEfforts: [{ id: "off", name: "Off" }, { id: "high", name: "High" }],
+      defaultEffort: "high",
+    }];
+    bridge.initialized.catalog.defaultModel = { provider: "account", model: "chat" };
+    bridge.initialized.catalog.defaultModelFallback = true;
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({ versions: [1], capabilities: [] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({ type: "catalog", requestId: "cat-1" });
+    await tick();
+    const catalog = events.find((event) => event.type === "catalog" && event.requestId === "cat-1");
+    assert.ok(catalog?.type === "catalog");
+    assert.deepEqual(catalog.catalog.models.map((model) => model.id), ["account/chat"]);
+    assert.equal(catalog.catalog.defaultModel, "account/chat");
+    const model = catalog.catalog.models[0]!;
+    assert.match(model.description!, /configured default is unavailable/);
+    assert.equal(model.defaultThinkingOptionId, "high");
+    assert.deepEqual(model.thinkingOptions?.map(option => option.isDefault), [false, true]);
+    await connection.close();
+  });
+
+  it("falls back to an advertised model and drops an unsupported effort for unknown ids", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [{
+      id: "account/chat",
+      provider: "account",
+      model: "chat",
+      name: "Chat",
+      providerName: "Account",
+      reasoningEfforts: [{ id: "low", name: "Low" }],
+    }];
+    bridge.initialized.catalog.defaultModel = { provider: "account", model: "chat" };
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({ versions: [1], capabilities: ["session.configure"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-fallback",
+      sessionId: "paseo-1",
+      config: {
+        cwd: "/repo",
+        env: {},
+        mcpServers: {},
+        settings: {},
+        persist: true,
+        model: "ghost/old",
+        thinkingOption: "high",
+      },
+      history: "skip",
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown }).model,
+      { provider: "account", model: "chat" },
+    );
+    const openedConfig = events.findLast((event) => event.type === "session.config");
+    assert.equal(
+      openedConfig?.type === "session.config" ? openedConfig.config.thinkingOption : undefined,
+      undefined,
+    );
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-fallback",
+      sessionId: "paseo-1",
+      changes: { model: "ghost/old", thinkingOption: "high" },
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.find((call) => call.method === "session.configure")?.params as { model?: unknown }).model,
+      { provider: "account", model: "chat" },
+    );
+    const configured = events.findLast((event) => event.type === "session.config");
+    assert.equal(
+      configured?.type === "session.config" ? configured.config.thinkingOption : undefined,
+      undefined,
+    );
+
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-supported",
+      sessionId: "paseo-1",
+      changes: { model: "account/chat", thinkingOption: "low" },
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.filter((call) => call.method === "session.configure").at(-1)?.params as { model?: unknown }).model,
+      { provider: "account", model: "chat", reasoningEffort: "low" },
+    );
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-fallback-supported",
+      sessionId: "paseo-1",
+      changes: { model: "ghost/old", thinkingOption: "low" },
+    });
+    await tick();
+    assert.deepEqual(
+      (bridge.calls.filter((call) => call.method === "session.configure").at(-1)?.params as { model?: unknown }).model,
+      { provider: "account", model: "chat", reasoningEffort: "low" },
+    );
+    await connection.close();
+  });
+
+  for (const model of [undefined, "account/small"]) {
+    it(`keeps the profile effort when Paseo ${model ? "fills" : "omits"} the default ID`, async () => {
+      const bridge = new FakeBridge();
+      bridge.initialized.catalog.models = [{
+        id: "account/small",
+        provider: "account",
+        model: "small",
+        name: "Small",
+        providerName: "Account",
+        reasoningEfforts: [{ id: "high", name: "High" }],
+      }];
+      bridge.initialized.catalog.defaultModel = { provider: "account", model: "small", reasoningEffort: "high" };
+      const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+      const connection = await provider.connect({ versions: [1], capabilities: ["session.configure"] });
+      connection.onEvent(() => {});
+      await connection.send({
+        type: "session.open",
+        requestId: "open-default-effort",
+        sessionId: "paseo-1",
+        config: { model, cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await tick();
+      assert.deepEqual(
+        (bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown }).model,
+        { provider: "account", model: "small", reasoningEffort: "high" },
+      );
+      await connection.send({
+        type: "session.configure", requestId: "clear-effort", sessionId: "paseo-1",
+        changes: { thinkingOption: null },
+      });
+      await tick();
+      const configured = bridge.calls.find(call => call.method === "session.configure");
+      assert.deepEqual((configured?.params as { model?: unknown }).model, { provider: "account", model: "small" });
+      await connection.close();
+    });
+  }
+
+  it("does not carry the previous model's effort across a model-only switch", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.defaultModel = { provider: "deepseek", model: "chat", reasoningEffort: "high" };
+    bridge.initialized.catalog.models.push({
+      id: "account/fast", provider: "account", model: "fast", name: "Fast", providerName: "Account",
+      reasoningEfforts: [{ id: "off", name: "Off" }],
+    });
+    const { connection } = await openSession(bridge);
+    await connection.send({
+      type: "session.configure", requestId: "switch", sessionId: "paseo-1", changes: { model: "account/fast" },
+    });
+    await tick();
+    const configured = bridge.calls.find(call => call.method === "session.configure");
+    assert.deepEqual((configured?.params as { model?: unknown }).model, { provider: "account", model: "fast" });
+    await connection.close();
+  });
+
+  it("reports the configured effort returned by DSH even when DSH omits the requested effort", async () => {
+    const bridge = new FakeBridge();
+    const { connection, events } = await openSession(bridge);
+    // The fake bridge returns no explicit effort, like an adapter resolving its own default.
+    await connection.send({
+      type: "session.configure", requestId: "effort", sessionId: "paseo-1", changes: { thinkingOption: "high" },
+    });
+    await tick();
+    const configured = events.findLast(event => event.type === "session.config");
+    assert.ok(configured?.type === "session.config");
+    assert.equal(configured.config.thinkingOption, undefined);
+    await connection.close();
+  });
+
+  it("preserves an unlisted resumed model when changing only its reasoning effort", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [{
+      id: "account/chat",
+      provider: "account",
+      model: "chat",
+      name: "Chat",
+      providerName: "Account",
+    }];
+    bridge.initialized.catalog.defaultModel = { provider: "legacy", model: "retired" };
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-resumed",
+      sessionId: "paseo-1",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true, model: "account/chat", thinkingOption: "high" },
+      persistence: { version: 1, data: { dshSessionId: "native-old" } },
+      history: "replay",
+    });
+    await tick();
+    await tick();
+    const opened = events.find((event) => event.type === "session.opened");
+    assert.ok(opened?.type === "session.opened");
+    const config = events.findLast((event) => event.type === "session.config");
+    assert.equal(config?.type === "session.config" ? config.config.model : undefined, "legacy/retired");
+    assert.equal(config?.config.thinkingOption, undefined);
+    await connection.send({
+      type: "session.configure",
+      requestId: "cfg-effort",
+      sessionId: "paseo-1",
+      changes: { thinkingOption: "low" },
+    });
+    await tick();
+    assert.deepEqual(bridge.calls.find((call) => call.method === "session.configure")?.params, {
+      sessionId: "native-old",
+      model: { provider: "legacy", model: "retired", reasoningEffort: "low" },
+    });
+    await connection.close();
+  });
+
+  it("does not send an unlisted default model when the advertised catalog is empty", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.models = [];
+    bridge.initialized.catalog.defaultModel = { provider: "ghost", model: "ghost-model" };
+    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+    const connection = await provider.connect({ versions: [1], capabilities: [] });
+    connection.onEvent(() => {});
+    await connection.send({
+      type: "session.open",
+      requestId: "open-empty",
+      sessionId: "paseo-empty",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: false },
+      history: "skip",
+    });
+    await tick();
+    const params = bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown };
+    assert.equal(params.model, undefined);
+    assert.equal("model" in params, false);
+    await connection.close();
+  });
 });
 
 describe("dsh catalog cache key", () => {
@@ -4200,5 +5307,261 @@ test("keeps buffered ambiguous child events gated until opened and discards unop
   } finally {
     await connection.close();
     assert.equal(clock.pendingCount(), 0);
+  }
+});
+
+test("flushes coalesced stream before todo/write and does not seed lastTodos on history skip", async () => {
+  const clock = createFakeClock(20_000);
+  const bridge = new FakeBridge();
+  bridge.openedEvents = [
+    {
+      type: "todo/write",
+      seq: 1,
+      time: clock.now(),
+      data: {
+        todos: [
+          { content: "Step 1", status: "completed" },
+          { content: "Step 2", status: "pending" },
+        ],
+      },
+    },
+  ];
+  const provider = createDshProvider({
+    createBridge: async () => bridge,
+    detectDshVersion: noVersionWarning,
+    streamCoalesce: { windowMs: 120, timers: clock.timers, now: clock.now },
+  });
+  const connection = await provider.connect({
+    versions: [1],
+    capabilities: ["prompt.message", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open-skip",
+      sessionId: "paseo-skip",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+    await tick();
+    await tick();
+    assert.equal(
+      events.some((e) => e.type === "timeline.item" && e.sessionId === "paseo-skip" && e.item.type === "todo"),
+      false,
+    );
+
+    // Buffered text inside the 120ms coalescer window must flush before todo/write emits.
+    bridge.notify("session.stream", {
+      sessionId: "native-new",
+      frame: { type: "start", attemptId: "a1", revision: 0, turn: 1, step: 1 },
+    });
+    bridge.notify("session.stream", {
+      sessionId: "native-new",
+      frame: { type: "chunk", attemptId: "a1", revision: 1, index: 0, time: clock.now(), chunk: { type: "text-delta", index: 0, text: "Working" } },
+    });
+    clock.advanceBy(10);
+    bridge.notify("session.stream", {
+      sessionId: "native-new",
+      frame: { type: "chunk", attemptId: "a1", revision: 2, index: 1, time: clock.now(), chunk: { type: "text-delta", index: 0, text: " now" } },
+    });
+    assert.equal(clock.pendingCount(), 1);
+    // Identical to the unshown history in openedEvents: must still emit because seed() does not seed lastTodos.
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: {
+        type: "todo/write",
+        seq: 2,
+        time: clock.now(),
+        data: {
+          todos: [
+            { content: "Step 1", status: "completed" },
+            { content: "Step 2", status: "pending" },
+          ],
+        },
+      },
+      images: [],
+    });
+    assert.equal(clock.pendingCount(), 0);
+    const rootTimeline = events.filter(
+      (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+        e.type === "timeline.item" && e.sessionId === "paseo-skip",
+    );
+    const textIdx = rootTimeline.findIndex((e) => e.item.type === "assistant_message" && e.item.text === " now");
+    const todoIdx = rootTimeline.findIndex((e) => e.item.type === "todo");
+    assert.ok(textIdx >= 0 && todoIdx > textIdx);
+  } finally {
+    await connection.close();
+    assert.equal(clock.pendingCount(), 0);
+  }
+});
+
+test("replays historical todo/write snapshots without emitting todo_write tool cards", async () => {
+  const replayBridge = new FakeBridge();
+  replayBridge.openedEvents = [
+    {
+      type: "tool/call",
+      seq: 1,
+      time: 1_000,
+      data: { callId: "r-call", name: "todo_write", arguments: '{"todos":[{"content":"A","status":"pending"}]}' },
+    },
+    {
+      type: "todo/write",
+      seq: 2,
+      time: 1_001,
+      data: { todos: [{ content: "A", status: "pending" }] },
+    },
+    {
+      type: "tool/result",
+      seq: 3,
+      time: 1_002,
+      data: { message: { toolCallId: "r-call", content: [{ type: "text", text: "Updated" }] } },
+    },
+    {
+      type: "todo/write",
+      seq: 4,
+      time: 1_003,
+      data: { todos: [{ content: "A", status: "completed" }] },
+    },
+  ];
+  const provider = createDshProvider({
+    createBridge: async () => replayBridge,
+    detectDshVersion: noVersionWarning,
+  });
+  const connection = await provider.connect({
+    versions: [1],
+    capabilities: ["prompt.message", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open-replay",
+      sessionId: "paseo-replay",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      persistence: { version: 1, data: { dshSessionId: "native-replay" } },
+      history: "replay",
+    });
+    await tick();
+    await tick();
+    assert.equal(events.some((e) => e.type === "request.failed"), false);
+    assert.equal(events.some((e) => e.type === "session.ready"), true);
+    const replayedTimeline = events.filter(
+      (e): e is Extract<ProviderEvent, { type: "timeline.item" }> =>
+        e.type === "timeline.item" && e.sessionId === "paseo-replay",
+    );
+    assert.equal(replayedTimeline.some((e) => e.item.type === "tool_call"), false);
+    const replayedTodos = replayedTimeline.filter((e) => e.item.type === "todo");
+    assert.deepEqual(
+      replayedTodos.map((e) => (e.item.type === "todo" ? e.item.items[0]?.status : undefined)),
+      ["pending", "completed"],
+    );
+  } finally {
+    await connection.close();
+  }
+});
+
+test("isolates subagent and subagent_fork todo/write events and suppresses them without session.subsession", async () => {
+  for (const subsessionsEnabled of [true, false]) {
+    const bridge = new FakeBridge();
+    const provider = createDshProvider({
+      createBridge: async () => bridge,
+      detectDshVersion: noVersionWarning,
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: subsessionsEnabled
+        ? ["prompt.message", "session.persistence", "session.subsession"]
+        : ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-root",
+        sessionId: "paseo-root",
+        config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await tick();
+      await tick();
+
+      // Standard subagent child whose first visible event is todo/write.
+      bridge.notify("session.child", {
+        sessionId: "child-todo",
+        parentSessionId: "native-new",
+        cwd: "/repo",
+        agentPreset: "standard",
+        label: "Researcher",
+      });
+      bridge.notify("session.event", {
+        sessionId: "child-todo",
+        event: {
+          type: "tool/call",
+          seq: 1,
+          time: 1_000,
+          data: { callId: "child-todo-call", name: "todo_write", arguments: '{"todos":[{"content":"Inspect","status":"in_progress"}]}' },
+        },
+        images: [],
+      });
+      assert.equal(events.some((e) => e.type === "session.opened" && e.sessionId === "child-todo"), false);
+
+      bridge.notify("session.event", {
+        sessionId: "child-todo",
+        event: {
+          type: "todo/write",
+          seq: 2,
+          time: 1_001,
+          data: { todos: [{ content: "Inspect", status: "in_progress" }] },
+        },
+        images: [],
+      });
+
+      // Forked subagent child (`subagent_fork`, provider: "fork") writing its own todo snapshot.
+      bridge.notify("session.child", {
+        sessionId: "child-fork",
+        parentSessionId: "native-new",
+        cwd: "/repo",
+        provider: "fork",
+        label: "Verifier",
+      });
+      bridge.notify("session.event", {
+        sessionId: "child-fork",
+        event: {
+          type: "todo/write",
+          seq: 5,
+          time: 1_002,
+          data: { todos: [{ content: "Verify fork", status: "pending" }] },
+        },
+        images: [],
+      });
+
+      // Root never receives child todos regardless of host subsession support.
+      assert.equal(
+        events.some((e) => e.type === "timeline.item" && e.sessionId === "paseo-root" && e.item.type === "todo"),
+        false,
+      );
+
+      for (const childId of ["child-todo", "child-fork"]) {
+        const openedIdx = events.findIndex((e) => e.type === "session.opened" && e.sessionId === childId);
+        const todoIdx = events.findIndex(
+          (e) => e.type === "timeline.item" && e.sessionId === childId && e.item.type === "todo",
+        );
+        if (subsessionsEnabled) {
+          assert.ok(openedIdx >= 0 && todoIdx > openedIdx);
+        } else {
+          assert.equal(openedIdx, -1);
+          assert.equal(todoIdx, -1);
+        }
+      }
+    } finally {
+      await connection.close();
+    }
   }
 });

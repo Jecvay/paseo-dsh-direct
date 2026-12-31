@@ -10,7 +10,7 @@
 
 ## Alpha 运行组合
 
-Linux Daemon 已验证 dsh `0.4.0-rc.1` 搭配 Paseo `0.16.0`、`0.21.2` 和 `0.22.4`。用 npm 安装该 dsh 版本时，Node 须满足 `^24.22.3 || >=26.13.1`。测试使用隔离的 home 和本地脚本模型，覆盖 MCP 工具注入、Jobs 实时输出与停止、空闲回收与恢复、计划审批与中断。0.4 线的桌面及手机界面尚未实测；Desktop profile 的目录布局与合并步骤依据 DSH 0.4 文档和源码，尚未在真实 Desktop 安装上验证。执行方式见[开发与验证](plugin-guide.md)。
+Linux Daemon 已验证 dsh `0.4.0-rc.1` 搭配 Paseo `0.16.0`、`0.21.2` 和 `0.22.4`，以及 dsh `0.4.0-rc.2` 搭配 Paseo `0.23.2`。用 npm 安装这两个 dsh 版本时，Node 须满足 `^24.22.3 || >=26.13.1`。测试使用隔离的 home 和本地脚本模型，覆盖 MCP 工具注入、Jobs 实时输出与停止、空闲回收与恢复、计划审批与中断。新版组合还验证任务清单回放和超过 30 秒的手动压缩。0.4 线的桌面及手机界面尚未实测；Desktop profile 的目录布局与合并步骤依据 DSH 0.4 文档和源码，尚未在真实 Desktop 安装上验证。执行方式见[开发与验证](plugin-guide.md)。
 
 ## 宿主契约
 
@@ -20,15 +20,15 @@ Linux Daemon 已验证 dsh `0.4.0-rc.1` 搭配 Paseo `0.16.0`、`0.21.2` 和 `0.
 
 插件握手使用自己的 `protocolVersion: 1`。DSH 的内部服务契约由当前验证版本确定；缺少所需服务或方法、无法加载 profile、会话被占用时，操作应报告错误。
 
-模型、provider 路由和 preset id 从实际 profile 查询，不把示例名称写死为所有用户通用的模型列表。DSH 各 profile 的模型配置互相隔离，复用 DSH Desktop 或其它 profile 的第三方模型需要按[运行配置](plugin-guide.md#复用其它-profile-的第三方模型)合并配置或指定 profile。复用 DSH 的共享凭证存储与当前 profile 的配置；环境变量由宿主传入，不复制进插件源码。
+模型、provider 路由和 preset id 从实际 profile 查询，不把示例名称写死为所有用户通用的模型列表；Provider 页面只列出该 profile 模型目录实际返回的模型，未配置的默认模型不会出现在列表中，新会话也从该目录选默认模型。DSH 各 profile 的模型配置互相隔离，复用 DSH Desktop 或其它 profile 的第三方模型需要按[运行配置](plugin-guide.md#复用其它-profile-的第三方模型)合并配置或指定 profile。复用 DSH 的共享凭证存储与当前 profile 的配置；环境变量由宿主传入，不复制进插件源码。
 
 DSH 的界面扩展不会自动变成 Paseo 界面，具体范围见 [客户端呈现](client-architecture.md)。
 
 ## Alpha 功能边界
 
-支持文字、图片与文件输入，正文/思考流、工具卡片、审批与用户问答、模型/preset/思考/权限/计划模式/Agent Teams 选择、中断、压缩卡片和原生历史恢复。profile 中的运行时扩展照常加载，只有服务浏览器界面的几行在启动时禁用（清单见 [服务端架构](server-architecture.md)）。
+支持文字、图片与文件输入，正文/思考流、工具卡片、会话任务清单、审批与用户问答、模型/preset/思考/权限/计划模式/Agent Teams 选择、中断、压缩卡片和原生历史恢复。profile 中的运行时扩展照常加载，只有服务浏览器界面的几行在启动时禁用（清单见 [服务端架构](server-architecture.md)）。
 
-图片与上传文件存入 DSH 附件库后随消息发送；当前模型声明不接受图片时，提示词明确报错。工具结果里的图片（如 `read_image`）写到本地缓存目录后显示在时间线里。DSH 未提供 `attachments.readImage` 时不显示这类图片，回合照常进行。PR、issue、代码评审等 Paseo 上下文附件以文字发送。归档由 Paseo 管理，不改动 DSH 原生会话。
+图片与上传文件存入 DSH 附件库后随消息发送；当前模型声明不接受图片时，提示词明确报错。工具结果里的图片（如 `read_image`）写到本地缓存目录后显示在时间线里。DSH 未提供 `attachments.readImage` 时不显示这类图片，回合照常进行。会话任务清单（`todo/write`）映射为 Paseo 原生任务胶丸与时间线进度行；Agent Teams 共享任务板（`team/task` 与 `team_task_*` 工具）维持原有工具卡。PR、issue、代码评审等 Paseo 上下文附件以文字发送。归档由 Paseo 管理，不改动 DSH 原生会话。
 
 Paseo 为会话提供的 system prompt 追加到该 agent 的 DSH system prompt；`session.open.config.mcpServers` 中的 MCP server（stdio 与 streamable HTTP，含每 agent 工具与会话打开钩子注入项）挂载到该会话的 DSH 进程，工具名为 `mcp__<server>__<tool>`；经桥接确认身份且精确预批准的 MCP 工具可直接运行。SSE 类型的 MCP server 明确报错。不持久化的会话写入该会话进程的临时目录，关闭时删除，不进入 DSH 历史。达到输出上限、被插件拦截或因进程中止未完成的回合显示警告。
 

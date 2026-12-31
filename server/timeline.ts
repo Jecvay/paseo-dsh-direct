@@ -11,12 +11,24 @@ import {
   type GoalCard,
 } from "../shared/timeline-cards.js";
 import { attachmentLabel } from "./prompt-content.js";
+import { isPrunedToolResult } from "./tool-result.js";
 import { classifyTurnEnd } from "./turn-end.js";
 import { arrayValue, numberValue, objectValue, stringValue } from "./values.js";
 
 export type SessionEvent = Extract<ProviderEvent, { sessionId: string }>;
 export type ToolCallItem = Extract<ProviderTimelineItem, { type: "tool_call" }>;
 export const STREAM_BLOCK_SEPARATOR = "#";
+
+const TODO_WRITE_TOOL_NAME = "todo_write";
+
+type TodoStatus = "pending" | "in_progress" | "completed";
+
+interface NormalizedTodo {
+  id: string;
+  text: string;
+  status: TodoStatus;
+  completed: boolean;
+}
 
 export function streamBlockPrefix(id: string): string | undefined {
   const hash = id.lastIndexOf(STREAM_BLOCK_SEPARATOR);
@@ -28,6 +40,9 @@ export class TimelineProjector {
   private readonly compactions = new Map<string, { trigger: "auto" | "manual"; preTokens?: number }>();
   private readonly tools = new Map<string, ToolCallItem>();
   private readonly dirtyTools = new Set<string>();
+  private readonly unnamedToolArgs = new Map<string, string>();
+  private readonly streamedTools = new Set<string>();
+  private readonly abandonedStreamedTools = new Set<string>();
   private readonly attachedSubagentChildren = new Map<string, string>();
   private readonly settledAttempts = new Map<string, number>();
   private readonly settlementOrdinals = new Map<number, number>();
@@ -48,6 +63,7 @@ export class TimelineProjector {
    */
   private readonly streamedText = new Map<string, Map<string, string>>();
 
+  private lastTodos: readonly NormalizedTodo[] | undefined;
   private planActive = false;
   private lastPreset: string | undefined;
   private readonly goals = new Map<string, { objective?: string; maxRounds?: number }>();
@@ -108,6 +124,8 @@ export class TimelineProjector {
         return this.projectToolCall(event, timestamp);
       case "tool/result":
         return this.projectToolResult(event, timestamp);
+      case "todo/write":
+        return this.projectTodoWrite(event, timestamp);
       default:
         return [];
     }
@@ -115,6 +133,7 @@ export class TimelineProjector {
 
   projectStream(frame: DshStreamFrame, options?: { deferToolDetail?: boolean }): SessionEvent[] {
     if (frame.type === "start") {
+      this.clearUncommittedStreamedTools();
       const key = stepKey(frame.turn, frame.step);
       const ordinal = this.settledAttempts.get(key) ?? 0;
       this.liveAttempts.set(frame.attemptId, { turn: frame.turn, step: frame.step, ordinal });
@@ -126,6 +145,9 @@ export class TimelineProjector {
       // abandoned one, so this is the single point that releases the attempt's
       // streamed text when the settled event never consumed it.
       this.streamedText.delete(frame.attemptId);
+      if (frame.outcome.kind === "abandoned" || frame.outcome.eventType === "assistant/attempt") {
+        this.clearUncommittedStreamedTools();
+      }
       return [];
     }
     if (frame.type !== "chunk") return [];
@@ -167,17 +189,22 @@ export class TimelineProjector {
     }
     if (kind === "tool-call-delta") {
       const callId = stringValue(chunk.id) ?? `tool:${frame.attemptId}:${index}`;
-      const existing = this.tools.get(callId);
+      const existing = this.runningTool(callId);
       const argumentDelta = stringValue(chunk.argumentsDelta) ?? "";
       const argumentsText =
-        ((existing?.metadata && stringValue(existing.metadata.argumentsText)) ?? "") + argumentDelta;
-      const name = stringValue(chunk.name) ?? existing?.name ?? "tool";
-      return [
-        this.upsertRunningToolCall(callId, name, argumentsText, argumentsText, {
-          defer: options?.deferToolDetail === true,
-          timestamp: toTimestamp(frame.time),
-        }),
-      ];
+        ((existing?.metadata && stringValue(existing.metadata.argumentsText)) ??
+          this.unnamedToolArgs.get(callId) ??
+          "") + argumentDelta;
+      const knownName = nonEmptyName(chunk.name) ?? existing?.name;
+      if (knownName === undefined) {
+        this.unnamedToolArgs.set(callId, argumentsText);
+        return [];
+      }
+      if (!existing) this.streamedTools.add(callId);
+      return this.upsertRunningToolCall(callId, knownName, argumentsText, argumentsText, {
+        defer: options?.deferToolDetail === true,
+        timestamp: toTimestamp(frame.time),
+      });
     }
     return [];
   }
@@ -198,18 +225,24 @@ export class TimelineProjector {
     return timeline(this.paseoSessionId, item, timestamp);
   }
 
-  /** Returns the authoritative current `tool_call` event (materializing if deferred). */
+  private visibleTool(callId: string): ToolCallItem | undefined {
+    const tool = this.tools.get(callId);
+    return tool && !isSuppressedTodoTool(tool.name) ? tool : undefined;
+  }
+
+  /** Returns the authoritative current tool card, materializing deferred details. */
   latestToolCall(callId: string, timestamp?: string): SessionEvent | undefined {
-    const materialized = this.materializeToolCall(callId, timestamp);
-    if (materialized) return materialized;
-    const existing = this.tools.get(callId);
-    return existing ? timeline(this.paseoSessionId, existing, timestamp) : undefined;
+    const existing = this.visibleTool(callId);
+    if (!existing) return undefined;
+    return this.materializeToolCall(callId, timestamp) ?? timeline(this.paseoSessionId, existing, timestamp);
   }
 
   /** Only live DSH executions can attest the definition that backed this call. */
   confirmMcpTool(callId: string, name: string, mcp: McpToolIdentity): SessionEvent | undefined {
-    const existing = this.tools.get(callId);
-    if (!existing || existing.name !== name || existing.status !== "running") return undefined;
+    const existing = this.visibleTool(callId);
+    if (!existing || existing.name !== name || existing.status !== "running") {
+      return undefined;
+    }
     const item = { ...existing, mcp };
     this.tools.set(callId, item);
     return timeline(this.paseoSessionId, item);
@@ -294,9 +327,16 @@ export class TimelineProjector {
 
   /** Marks every running tool card failed; used at turn end and bridge failure. */
   private settleRunningTools(message: string, timestamp?: string): SessionEvent[] {
+    this.unnamedToolArgs.clear();
+    this.streamedTools.clear();
+    this.abandonedStreamedTools.clear();
     const events: SessionEvent[] = [];
     for (const [callId, current] of this.tools) {
       if (current.status !== "running") continue;
+      if (isSuppressedTodoTool(current.name)) {
+        this.tools.set(callId, { ...current, status: "failed", error: message });
+        continue;
+      }
       this.materializeToolCall(callId);
       const item = this.tools.get(callId) ?? current;
       const failed: ToolCallItem = {
@@ -310,6 +350,27 @@ export class TimelineProjector {
     return events;
   }
 
+  private clearUncommittedStreamedTools(): void {
+    this.unnamedToolArgs.clear();
+    for (const callId of this.streamedTools) {
+      if (this.visibleTool(callId)) {
+        // Keep emitted calls in `this.tools` so `settleRunningTools` still
+        // marks them failed if the turn ends without overwriting `callId`.
+        this.abandonedStreamedTools.add(callId);
+      } else {
+        this.dirtyTools.delete(callId);
+        this.tools.delete(callId);
+      }
+    }
+    this.streamedTools.clear();
+  }
+
+  private runningTool(callId: string): ToolCallItem | undefined {
+    if (this.abandonedStreamedTools.has(callId)) return undefined;
+    const existing = this.tools.get(callId);
+    return existing?.status === "running" ? existing : undefined;
+  }
+
   private buildToolDetail(callId: string, name: string, args: JsonObject): ProviderToolCallDetail {
     return preserveSubagentChild(toolDetail(name, args), this.attachedSubagentChildren.get(callId));
   }
@@ -320,13 +381,21 @@ export class TimelineProjector {
     argumentsText: string,
     rawArgs: unknown,
     options: { defer?: boolean; timestamp?: string } = {},
-  ): SessionEvent {
-    const existing = this.tools.get(callId);
-    const defer = options.defer === true;
-    const detail = defer
-      ? (existing?.detail ?? ({ type: "unknown", input: {}, output: {} } as const))
-      : this.buildToolDetail(callId, name, parseArguments(rawArgs));
-    const mcp = existing?.name === name ? existing.mcp : undefined;
+  ): SessionEvent[] {
+    const existing = this.runningTool(callId);
+    this.unnamedToolArgs.delete(callId);
+    this.abandonedStreamedTools.delete(callId);
+    const suppressed = isSuppressedTodoTool(name);
+    // A reused callId can overwrite a card Paseo already shows. If this call is
+    // suppressed, settle that visible card so it does not spin forever.
+    const visible = suppressed ? this.visibleTool(callId) : undefined;
+    const defer = !suppressed && options.defer === true;
+    const detail: ProviderToolCallDetail = suppressed
+      ? { type: "unknown", input: { raw: argumentsText }, output: {} }
+      : defer
+        ? (existing?.detail ?? { type: "unknown", input: {}, output: {} })
+        : this.buildToolDetail(callId, name, parseArguments(rawArgs));
+    const mcp = !suppressed && existing?.name === name ? existing.mcp : undefined;
     const item: ToolCallItem = {
       ...(mcp ? { mcp } : {}),
       type: "tool_call",
@@ -341,7 +410,18 @@ export class TimelineProjector {
     if (defer) this.dirtyTools.add(callId);
     else this.dirtyTools.delete(callId);
     this.tools.set(callId, item);
-    return timeline(this.paseoSessionId, item, options.timestamp);
+    if (suppressed) {
+      if (visible?.status === "running") {
+        const abandoned: ToolCallItem = {
+          ...visible,
+          status: "failed",
+          error: "Tool call was abandoned",
+        };
+        return [timeline(this.paseoSessionId, abandoned, options.timestamp)];
+      }
+      return [];
+    }
+    return [timeline(this.paseoSessionId, item, options.timestamp)];
   }
 
   private notice(
@@ -476,6 +556,7 @@ export class TimelineProjector {
   }
 
   private projectAssistantMessage(event: DshSessionEvent, timestamp?: string): SessionEvent[] {
+    if (event.type === "assistant/attempt") this.clearUncommittedStreamedTools();
     const data = event.data;
     const message = objectValue(data.message) ?? data;
     const messageId = stringValue(message.id) ?? `event:${event.seq}`;
@@ -508,10 +589,16 @@ export class TimelineProjector {
         );
       } else if (type === "tool-call") {
         const callId = stringValue(block.id) ?? stringValue(block.toolCallId) ?? `${messageId}:${index}`;
-        const name = stringValue(block.name) ?? "tool";
-        projected.push(
-          this.upsertRunningToolCall(callId, name, stringifyValue(block.arguments), block.arguments, { timestamp }),
-        );
+        if (event.type === "assistant/message") this.streamedTools.delete(callId);
+        const name = nonEmptyName(block.name) ?? this.runningTool(callId)?.name;
+        const argumentsText = stringifyValue(block.arguments);
+        if (name === undefined) {
+          if (event.type !== "assistant/attempt") this.unnamedToolArgs.set(callId, argumentsText);
+        } else {
+          projected.push(
+            ...this.upsertRunningToolCall(callId, name, argumentsText, block.arguments, { timestamp }),
+          );
+        }
       }
     });
     // No session.usage here: Paseo replaces `lastUsage` whole, and a per-message
@@ -558,19 +645,32 @@ export class TimelineProjector {
 
   private projectToolCall(event: DshSessionEvent, timestamp?: string): SessionEvent[] {
     const callId = stringValue(event.data.callId) ?? `event:${event.seq}`;
-    const name = stringValue(event.data.name) ?? "tool";
+    this.streamedTools.delete(callId);
+    const name = nonEmptyName(event.data.name) ?? this.runningTool(callId)?.name ?? "tool";
+    return this.upsertRunningToolCall(
+      callId,
+      name,
+      stringifyValue(event.data.arguments),
+      event.data.arguments,
+      { timestamp },
+    );
+  }
+
+  private projectTodoWrite(event: DshSessionEvent, timestamp?: string): SessionEvent[] {
+    const todos = parseTodoWrite(event.data);
+    if (todos === undefined || sameTodos(this.lastTodos, todos)) return [];
+    this.lastTodos = todos;
     return [
-      this.upsertRunningToolCall(
-        callId,
-        name,
-        stringifyValue(event.data.arguments),
-        event.data.arguments,
-        { timestamp },
+      timeline(
+        this.paseoSessionId,
+        { type: "todo", id: `todo:${event.seq}`, items: todos },
+        timestamp,
       ),
     ];
   }
 
   private projectToolResult(event: DshSessionEvent, timestamp?: string): SessionEvent[] {
+    if (isPrunedToolResult(event)) return [];
     const message = objectValue(event.data.message) ?? event.data;
     // DSH tool messages carry the call id next to the content (`toolCallId`,
     // `source.callId`) with plain text blocks inside; a `tool-result` content
@@ -589,15 +689,25 @@ export class TimelineProjector {
       stringValue(block?.toolCallId) ??
       stringValue(block?.tool_call_id);
     if (!callId) return [];
-    this.materializeToolCall(callId);
-    const existing: ToolCallItem = this.tools.get(callId) ?? {
+    const unnamedArgs = this.unnamedToolArgs.get(callId);
+    const matchedCall = unnamedArgs !== undefined ? undefined : this.runningTool(callId);
+    this.unnamedToolArgs.delete(callId);
+    this.streamedTools.delete(callId);
+    this.abandonedStreamedTools.delete(callId);
+    if (matchedCall) this.materializeToolCall(callId);
+    const existing: ToolCallItem = (matchedCall ? this.tools.get(callId) : undefined) ?? {
       type: "tool_call",
       id: `tool:${callId}`,
       callId,
       name: "tool",
       status: "running",
       error: null,
-      detail: { type: "unknown", input: {}, output: {} },
+      detail: {
+        type: "unknown",
+        input: unnamedArgs !== undefined ? { raw: unnamedArgs } : {},
+        output: {},
+      },
+      ...(unnamedArgs !== undefined ? { metadata: { argumentsText: unnamedArgs } } : {}),
     };
     const payload = block?.content ?? message.content;
     const output = contentText(payload) || stringifyValue(payload);
@@ -611,8 +721,69 @@ export class TimelineProjector {
       ? { ...existing, detail, status: "failed", error: output || "Tool failed" }
       : { ...existing, detail, status: "completed", error: null };
     this.tools.set(callId, item);
+    if (isSuppressedTodoTool(item.name)) {
+      if (!isError) return [];
+      // Paseo keys visible tool cards by `(turnId, callId)` and strips outer
+      // `item.id`. Give this one-shot failed `todo_write` card a seq-scoped
+      // display `callId` so it never collides with another tool reusing the
+      // same DSH `callId` in the same turn.
+      const displayCallId = `${callId}:todo-error:${event.seq}`;
+      return [
+        timeline(
+          this.paseoSessionId,
+          { ...item, id: `tool:${displayCallId}`, callId: displayCallId },
+          timestamp,
+        ),
+      ];
+    }
     return [timeline(this.paseoSessionId, item, timestamp)];
   }
+}
+
+function nonEmptyName(value: unknown): string | undefined {
+  const text = stringValue(value);
+  return text && text.trim().length > 0 ? text : undefined;
+}
+
+function isSuppressedTodoTool(name: string): boolean {
+  return name === TODO_WRITE_TOOL_NAME;
+}
+
+function isTodoStatus(value: unknown): value is TodoStatus {
+  return value === "pending" || value === "in_progress" || value === "completed";
+}
+
+/** Validates a DSH `todo/write` snapshot; returns `undefined` if any field is malformed. */
+function parseTodoWrite(data: JsonObject): NormalizedTodo[] | undefined {
+  if (!Array.isArray(data.todos)) return undefined;
+  const items: NormalizedTodo[] = [];
+  const seen = new Set<string>();
+  for (const raw of data.todos) {
+    const entry = objectValue(raw);
+    if (!entry) return undefined;
+    const content = stringValue(entry.content)?.trim();
+    if (!content || seen.has(content)) return undefined;
+    if (!isTodoStatus(entry.status)) return undefined;
+    seen.add(content);
+    items.push({
+      id: content,
+      text: content,
+      status: entry.status,
+      completed: entry.status === "completed",
+    });
+  }
+  return items;
+}
+
+function sameTodos(
+  previous: readonly NormalizedTodo[] | undefined,
+  next: readonly NormalizedTodo[],
+): boolean {
+  return (
+    previous !== undefined &&
+    previous.length === next.length &&
+    previous.every((item, index) => item.text === next[index]?.text && item.status === next[index]?.status)
+  );
 }
 
 function stepKey(turn: number, step: number): string {

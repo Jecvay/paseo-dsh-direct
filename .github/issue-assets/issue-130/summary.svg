@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1140" viewBox="0 0 1600 1140" role="img" aria-labelledby="title desc">
+  <title id="title">Issue #130 · 长耗时斜杠命令不再提前超时</title>
+  <desc id="desc">上半部分：大上下文会话执行 /compact 时，DSH 需等压缩完成才返回，插件桥接默认 30 秒超时先报错，Paseo 的发送请求也会在 60 到 150 秒提前结束，导致压缩失败。下半部分：session.command 改用 30 分钟独立时限；超过 2 秒仍未返回时上报为活动回合、释放会话队列并保持可停止，命令完成、失败、取消或超时后恰好结算一次并刷新命令列表。真实 DSH 回合保留指标；命令运行期间的临时回合不增加 Turns 也不显示 footer 指标。底部：0.4.2 已通过类型检查、438 项单测（3 项环境跳过）、真实 dsh 0.4.0-rc.2 隔离验证与 Paseo 0.16.0/0.21.2/0.22.4 宿主 E2E，另在 Paseo 0.23.2 隔离宿主运行通过；报告者本机 154 秒压缩与真实桌面/手机界面尚未实测；修复在 PR #131，0.4.2 尚未合并发布，发布后可在 Paseo 插件设置中更新。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536277"/></marker>
+    <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
+    <marker id="good-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#226c59"/></marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Zen Hei", "Microsoft YaHei", "PingFang SC", sans-serif; fill: #203043; }
+      .title { font-size: 42px; font-weight: 700; }
+      .sub { font-size: 22px; fill: #536277; }
+      .section { font-size: 28px; font-weight: 700; }
+      .node { font-size: 25px; font-weight: 700; text-anchor: middle; }
+      .small { font-size: 20px; fill: #42536a; text-anchor: middle; }
+      .smalll { font-size: 20px; fill: #42536a; }
+      .bullet { font-size: 20px; fill: #203043; }
+      .status { font-size: 24px; font-weight: 700; text-anchor: middle; }
+      .status2 { font-size: 19px; fill: #42536a; text-anchor: middle; }
+      .line { fill: none; stroke: #536277; stroke-width: 3.5; marker-end: url(#arrow); }
+      .bad { fill: none; stroke: #b7513e; stroke-width: 3.5; marker-end: url(#bad-arrow); }
+      .good { fill: none; stroke: #226c59; stroke-width: 3.5; marker-end: url(#good-arrow); }
+    </style>
+  </defs>
+  <rect width="1600" height="1140" fill="#f6f7f9"/>
+  <text class="title" x="70" y="68">Issue #130 · 长耗时斜杠命令不再提前超时</text>
+  <text class="sub" x="70" y="106">用户看到的问题 → 这次怎么改 → 结果与当前状态</text>
+
+  <rect x="60" y="135" width="1480" height="350" rx="24" fill="#fff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="88" y="185">之前发生了什么</text>
+
+  <rect x="88" y="215" width="350" height="155" rx="16" fill="#edf0f5" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="node" x="263" y="258">用户执行 /compact</text>
+  <text class="small" x="263" y="292">长历史 + 本地模型</text>
+  <text class="small" x="263" y="322">DSH 等压缩完成才返回</text>
+  <text class="small" x="263" y="350">报告者实测约 154 秒</text>
+
+  <path class="bad" d="M448 292 H502"/>
+  <rect x="512" y="215" width="400" height="155" rx="16" fill="#fff1eb" stroke="#b7513e" stroke-width="3"/>
+  <text class="node" x="712" y="258">桥接默认 30 秒超时</text>
+  <text class="small" x="712" y="292">session.command 等不到结果</text>
+  <text class="small" x="712" y="322">只报错 DSH bridge request</text>
+  <text class="small" x="712" y="350">timed out: session.command</text>
+
+  <path class="bad" d="M922 292 H976"/>
+  <rect x="987" y="215" width="525" height="155" rx="16" fill="#fff1eb" stroke="#b7513e" stroke-width="3"/>
+  <text class="node" x="1249" y="258">Paseo 发送请求也提前结束</text>
+  <text class="small" x="1249" y="292">Paseo 0.16 等 60 秒</text>
+  <text class="small" x="1249" y="322">0.21 / 0.23 等 120–150 秒</text>
+  <text class="small" x="1249" y="350">只调长桥接时限仍会超时</text>
+
+  <rect x="88" y="390" width="1424" height="80" rx="14" fill="#f8fafc" stroke="#c8d1dc" stroke-width="2" stroke-dasharray="8 6"/>
+  <text class="smalll" x="112" y="423">结果：提示提前结束，大上下文会话无法完成压缩</text>
+  <text class="smalll" x="112" y="452">DSH 把 /compact 作为维护任务执行，不产生模型回合，Paseo 端保持空闲状态</text>
+
+  <rect x="60" y="505" width="1480" height="420" rx="24" fill="#fff" stroke="#dce1e8" stroke-width="2"/>
+  <text class="section" x="88" y="555">这次改了什么</text>
+
+  <rect x="88" y="580" width="260" height="150" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="4"/>
+  <text class="node" x="218" y="620">命令开始</text>
+  <text class="small" x="218" y="654">session.command</text>
+  <text class="small" x="218" y="684">使用 30 分钟独立时限</text>
+
+  <path class="good" d="M358 655 H398"/>
+  <rect x="412" y="580" width="320" height="150" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="4"/>
+  <text class="node" x="572" y="620">超过 2 秒仍未结束</text>
+  <text class="small" x="572" y="654">上报为活动回合</text>
+  <text class="small" x="572" y="684">释放会话队列、仍可停止</text>
+
+  <path class="good" d="M742 655 H782"/>
+  <rect x="796" y="580" width="340" height="150" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="4"/>
+  <text class="node" x="966" y="620">命令结束或超时</text>
+  <text class="small" x="966" y="654">完成 / 失败 / 取消 / 超时</text>
+  <text class="small" x="966" y="684">只结算一次并刷新命令列表</text>
+
+  <path class="good" d="M1146 655 H1186"/>
+  <rect x="1200" y="580" width="312" height="150" rx="16" fill="#e8f5ef" stroke="#226c59" stroke-width="4"/>
+  <text class="node" x="1356" y="620">用户得到的结果</text>
+  <text class="small" x="1356" y="654">提示不再提前结束</text>
+  <text class="small" x="1356" y="684">/compact 可跑完，仍可停止</text>
+
+  <rect x="88" y="760" width="680" height="145" rx="16" fill="#f8fafc" stroke="#c8d1dc" stroke-width="2"/>
+  <text class="smalll" x="112" y="796">2 秒内返回 / 命令真正唤醒了 DSH 回合</text>
+  <text class="smalll" x="112" y="830">短命令保持原行为；真实 DSH 回合继续上报 Elapsed、Tokens 与 Turns</text>
+  <text class="smalll" x="112" y="862">2 秒后显示的临时回合不增加 Turns，也不显示 footer 指标</text>
+
+  <rect x="788" y="760" width="724" height="145" rx="16" fill="#f8fafc" stroke="#c8d1dc" stroke-width="2"/>
+  <text class="smalll" x="812" y="796">失败、取消与超时</text>
+  <text class="smalll" x="812" y="830">命令回报错误时按完成处理，错误仍由现有通知显示</text>
+  <text class="smalll" x="812" y="862">停止临时回合立即取消并释放；超时尽力取消 DSH 命令</text>
+  <text class="smalll" x="812" y="890">命令尚未结束时拒绝 steer 与新输入</text>
+
+  <rect x="60" y="945" width="1480" height="170" rx="24" fill="#eef2f7"/>
+  <text class="section" x="88" y="993">结果与当前状态</text>
+
+  <rect x="88" y="1015" width="840" height="80" rx="14" fill="#fff" stroke="#a9b4c2" stroke-width="2"/>
+  <text class="smalll" x="110" y="1046">已测：类型检查、438 项单测（3 项环境跳过）、真实 dsh 0.4.0-rc.2 隔离验证</text>
+  <text class="smalll" x="110" y="1076">Paseo 0.16/0.21/0.22/0.23 宿主 E2E；未测 154 秒压缩与桌面/手机界面</text>
+
+  <rect x="960" y="1010" width="552" height="90" rx="14" fill="#fff8e8" stroke="#b58a2a" stroke-width="3"/>
+  <text class="status" x="1236" y="1042">0.4.2 · 尚未合并发布</text>
+  <text class="status2" x="1236" y="1070">修复在 PR #131，尚未合并或发布</text>
+  <text class="status2" x="1236" y="1092">发布后可在 Paseo 插件设置中更新</text>
+</svg>

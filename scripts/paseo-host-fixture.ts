@@ -1,12 +1,19 @@
+import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createServer, type Server } from "node:http";
+
+export function assertSupportedPaseoVersion(version: string) {
+  const supported = ["0.16.0", "0.21.2", "0.22.4", "0.23.2"];
+  assert.ok(supported.includes(version), `Unsupported Paseo ${version}. Expected one of ${supported.join(", ")}`);
+}
 
 // All model and MCP traffic is served on loopback; no real model credentials are used.
 export async function createFixture() {
   const requests: any[] = [];
   const mcpCalls: string[] = [];
-  let reply: (body: any) => { text?: string; tool?: string; args?: unknown } = () => ({ text: "fixture-ok" });
+  type FixtureReply = { text?: string; tool?: string; args?: unknown; delayMs?: number };
+  let reply: (body: any) => FixtureReply = () => ({ text: "fixture-ok" });
   const server = createServer(async (req, res) => {
     try {
       const chunks: Buffer[] = [];
@@ -28,6 +35,7 @@ export async function createFixture() {
       if (req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return; }
       requests.push(body);
       const output = reply(body);
+      if (output.delayMs) await new Promise(resolve => setTimeout(resolve, output.delayMs));
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       const send = (delta: unknown, finish_reason: string | null = null) => res.write(`data: ${JSON.stringify({ id: `fixture-${requests.length}`, object: "chat.completion.chunk", created: 1, model: "fixture", choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
       send({ role: "assistant", content: "" });

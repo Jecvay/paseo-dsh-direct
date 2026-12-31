@@ -4,7 +4,7 @@ Provider 在 Paseo 中默认显示为 `DeepSeek Harness`，标识为 `dsh-pi`。
 
 ## 原生界面
 
-模型、preset 和权限预设来自 DSH profile 的官方目录，Provider 通过 `catalog` 和 `session.config` 提供选择与当前值。正文、思考、工具执行、审批和用户问答映射为 Paseo 原生事件，无需在前端解析 DSH 日志。时间线呈现密度由 Paseo 的外观设置（工具调用显示：摘要/完整详情）控制；插件不注册时间线变换（transformer），自己呈现的只有下文的插件时间线卡片。
+模型、preset 和权限预设来自 DSH profile 的官方目录，Provider 通过 `catalog` 和 `session.config` 提供选择与当前值。正文、思考、工具执行、任务清单、审批和用户问答映射为 Paseo 原生事件，无需在前端解析 DSH 日志。DSH 单会话 `todo/write` 快照呈现为输入框上方的 Paseo 原生 `tasks` 胶丸（可展开清单弹层）与时间线任务进度行；子会话任务清单仅在对应子代理面板时间线中展示。时间线呈现密度由 Paseo 的外观设置（工具调用显示：摘要/完整详情）控制；插件不注册时间线变换（transformer），自己呈现的只有下文的插件时间线卡片。
 
 会话历史从 Paseo 的 Import session 入口导入；已有会话继续使用原生 DSH 标识。手机端使用同一个 Daemon 安装的插件，不需要另外安装 DSH 或 npm 包。
 
@@ -18,13 +18,13 @@ DSH 原生子代理在父会话时间线里呈现为 `sub_agent` 启动卡片；
 
 「在 Provider 名称中显示插件作者」默认关闭。开启后，Paseo 在当前宿主的 Provider 列表和会话切换提示中显示 `DeepSeek Harness (Jecvay)`。开关只更新 Paseo 为 `dsh-pi` 保存的显示名。用户在宿主上配置了其他名称时，设置页禁用开关。
 
-`Startup timeout` 是桥接就绪等待，接受 1–600 整数秒，留空或纯空白用默认 15 秒，没有环境变量覆盖。冷启动较慢时可设为 120–300 秒，Paseo 自身的连接时限仍然适用。非法值只忽略这一项，其他字段照常生效。保存后对所有新桥接生效，涵盖会话创建/恢复、目录/历史发现和子代理设置读写；运行中的桥接不变。该窗口只覆盖 spawn 到 `bridge.ready`，前置 profile 创建（60 秒）、配置检查（20 秒）和后续 `bridge.initialize`（30 秒）各有独立时限；较长等待也可能延长连接关闭等待。600 秒是策略上限。当前生效值由 Provider 状态诊断报告，可用 `paseo provider diagnostic dsh-pi` 核对。Paseo 0.16.0、0.21.2 和 0.22.4 对 Provider connect 设 30 秒外层时限；更大的设置只作用于连接建立后的新桥接（例如 `session.open`），首次连接仍可能在 30 秒被宿主结束，且宿主的连接超时消息不会点名该设置。
+`Startup timeout` 是桥接就绪等待，接受 1–600 整数秒，留空或纯空白用默认 15 秒，没有环境变量覆盖。冷启动较慢时可设为 120–300 秒，Paseo 自身的连接时限仍然适用。非法值只忽略这一项，其他字段照常生效。保存后对所有新桥接生效，涵盖会话创建/恢复、目录/历史发现和子代理设置读写；运行中的桥接不变。该窗口只覆盖 spawn 到 `bridge.ready`，前置 profile 创建（60 秒）、配置检查（20 秒）和后续 `bridge.initialize`（30 秒）各有独立时限；较长等待也可能延长连接关闭等待。600 秒是策略上限。当前生效值由 Provider 状态诊断报告，可用 `paseo provider diagnostic dsh-pi` 核对。Paseo 0.16.0、0.21.2、0.22.4 和 0.23.2 对 Provider connect 设 30 秒外层时限；更大的设置只作用于连接建立后的新桥接（例如 `session.open`），首次连接仍可能在 30 秒被宿主结束，且宿主的连接超时消息不会点名该设置。
 
 当桥接初始化声明 `teamMode` 能力（profile 挂载 `agentTeams` 服务）时，Provider 的会话设置新增「Agent Teams」开关。开关值跟随会话打开结果与原生 `team/mode` 事件；会话空闲时切换会向桥接发送 `session.configure` 的 `teamMode`。新会话默认值取显式设置，未设置时取设置页的 `agentTeamsDefault`，再未设置时沿用 DSH profile 的 `agent-team` 默认值；恢复会话沿用原生会话的持久选择。profile 不支持时不显示会话开关，新建会话不下发 `teamMode`；直接经 `session.configure` 发来的 `teamMode` 由桥接拒绝。
 
 连接设置按 Paseo 插件 ID（安装记录）保存，位于 `plugin-settings/<插件 ID>/dsh.json`；默认安装 ID 为 `paseo-dsh-direct`。原地更新、重载、停用和 daemon 重启保留设置；Paseo 拒绝在已有 ID 上安装第二个来源。要切换来源，必须先移除现有安装，而移除会删除该 ID 的设置目录。移除前记下需要的 `Startup timeout`，装好新来源后重新填写；用新的 `--id` 安装会得到独立安装和默认设置，不会复用旧值。插件无法迁移已被宿主删除的设置。
 
-Paseo 0.16.0、0.21.2 和 0.22.4 对 Provider connect 和普通插件 RPC 设有 30 秒外层时限，设置更长的桥接等待不保证目录发现或子代理设置操作能等待同样长的时间。RPC 超时不保证取消底层任务，子代理设置保存可能稍后提交；重试前应重新读取并核对状态。已连接的 `session.open` 事件路径没有同类计时器。设置选择顺序及固定版本源码依据见[服务端架构](server-architecture.md#桥接就绪等待与宿主时限)。
+Paseo 0.16.0、0.21.2、0.22.4 和 0.23.2 对 Provider connect 和普通插件 RPC 设有 30 秒外层时限，设置更长的桥接等待不保证目录发现或子代理设置操作能等待同样长的时间。RPC 超时不保证取消底层任务，子代理设置保存可能稍后提交；重试前应重新读取并核对状态。已连接的 `session.open` 事件路径没有同类计时器。设置选择顺序及固定版本源码依据见[服务端架构](server-architecture.md#桥接就绪等待与宿主时限)。
 
 「子代理」区域通过插件 RPC 读取当前 DSH profile 的模型目录和原生子代理设置。设置页显示启用状态、已选与可用模型数量；点击「编辑模型」 打开宿主弹窗。宽屏使用居中对话框，窄屏使用底部抽屉，编辑内容在弹窗内滚动。关闭弹窗保留搜索条件和未保存的选择，摘要提示未保存的修改；加载失败、配置冲突与不可用模型等提示在设置页和编辑区均可见。客户端未提供 `Modal` 或 `Modal.Content` 时，使用默认收起的内联编辑区，点击「编辑模型」 展开、`Close editor` 收起。
 
