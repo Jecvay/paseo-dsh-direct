@@ -56,7 +56,7 @@ class FakeBridge implements DshBridge {
   commandGate?: Promise<void>;
   /** Rejects `session.command` after the gate; by default no `command/done` event is emitted. */
   commandFailure?: Error;
-  /** Whether `session.command` emits `command/done` before its result or rejection. */
+  /** Whether a resolved `session.command` emits `command/done` before its result; rejections emit none. */
   emitCommandDone = true;
   /** Overrides the resolved `session.command` result; otherwise commands follow the default behavior. */
   commandResult?: BridgeMethods["session.command"]["result"];
