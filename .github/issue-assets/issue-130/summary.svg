@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1140" viewBox="0 0 1600 1140" role="img" aria-labelledby="title desc">
   <title id="title">Issue #130 · 长耗时斜杠命令不再提前超时</title>
-  <desc id="desc">上半部分：大上下文会话执行 /compact 时，DSH 需等压缩完成才返回，插件桥接默认 30 秒超时先报错，Paseo 的发送请求也会在 60 到 150 秒提前结束，导致压缩失败。下半部分：session.command 改用 30 分钟独立时限；超过 2 秒仍未返回时上报为活动回合、释放会话队列并保持可停止，命令完成、失败、取消或超时后恰好结算一次并刷新命令列表。真实 DSH 回合保留指标；没有 DSH 回合的合成命令回合不增加 Turns 也不显示 footer 指标。底部：候选 0.4.2 已通过类型检查、438 项单测（3 项环境跳过）、真实 dsh 0.4.0-rc.2 隔离验证与 Paseo 0.16.0/0.21.2/0.22.4 宿主 E2E；报告者本机 154 秒压缩与真实桌面/手机界面尚未实测；候选尚未合并发布，等待本人批准。</desc>
+  <desc id="desc">上半部分：大上下文会话执行 /compact 时，DSH 需等压缩完成才返回，插件桥接默认 30 秒超时先报错，Paseo 的发送请求也会在 60 到 150 秒提前结束，导致压缩失败。下半部分：session.command 改用 30 分钟独立时限；超过 2 秒仍未返回时上报为活动回合、释放会话队列并保持可停止，命令完成、失败、取消或超时后恰好结算一次并刷新命令列表。真实 DSH 回合保留指标；命令运行期间的临时回合不增加 Turns 也不显示 footer 指标。底部：0.4.2 已通过类型检查、438 项单测（3 项环境跳过）、真实 dsh 0.4.0-rc.2 隔离验证与 Paseo 0.16.0/0.21.2/0.22.4 宿主 E2E，另在 Paseo 0.23.2 隔离宿主运行通过；报告者本机 154 秒压缩与真实桌面/手机界面尚未实测；修复在 PR #131，0.4.2 尚未合并发布，发布后可在 Paseo 插件设置中更新。</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536277"/></marker>
     <marker id="bad-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#b7513e"/></marker>
@@ -11,8 +11,8 @@
       .sub { font-size: 22px; fill: #536277; }
       .section { font-size: 28px; font-weight: 700; }
       .node { font-size: 25px; font-weight: 700; text-anchor: middle; }
-      .small { font-size: 19px; fill: #42536a; text-anchor: middle; }
-      .smalll { font-size: 19px; fill: #42536a; }
+      .small { font-size: 20px; fill: #42536a; text-anchor: middle; }
+      .smalll { font-size: 20px; fill: #42536a; }
       .bullet { font-size: 20px; fill: #203043; }
       .status { font-size: 24px; font-weight: 700; text-anchor: middle; }
       .status2 { font-size: 19px; fill: #42536a; text-anchor: middle; }
@@ -50,7 +50,7 @@
 
   <rect x="88" y="390" width="1424" height="80" rx="14" fill="#f8fafc" stroke="#c8d1dc" stroke-width="2" stroke-dasharray="8 6"/>
   <text class="smalll" x="112" y="423">结果：提示提前结束，大上下文会话无法完成压缩</text>
-  <text class="smalll" x="112" y="452">DSH 的 /compact 运行在维护任务里，不产生模型回合，公开状态保持 idle</text>
+  <text class="smalll" x="112" y="452">DSH 把 /compact 作为维护任务执行，不产生模型回合，Paseo 端保持空闲状态</text>
 
   <rect x="60" y="505" width="1480" height="420" rx="24" fill="#fff" stroke="#dce1e8" stroke-width="2"/>
   <text class="section" x="88" y="555">这次改了什么</text>
@@ -79,25 +79,25 @@
   <text class="small" x="1356" y="684">/compact 可跑完，仍可停止</text>
 
   <rect x="88" y="760" width="680" height="145" rx="16" fill="#f8fafc" stroke="#c8d1dc" stroke-width="2"/>
-  <text class="smalll" x="112" y="796">宽限内返回 / 命令真正唤醒了 DSH 回合</text>
+  <text class="smalll" x="112" y="796">2 秒内返回 / 命令真正唤醒了 DSH 回合</text>
   <text class="smalll" x="112" y="830">短命令保持原行为；真实 DSH 回合继续上报 Elapsed、Tokens 与 Turns</text>
-  <text class="smalll" x="112" y="862">2 秒后确认的合成命令回合不增加 Turns，也不显示 footer 指标</text>
+  <text class="smalll" x="112" y="862">2 秒后显示的临时回合不增加 Turns，也不显示 footer 指标</text>
 
   <rect x="788" y="760" width="724" height="145" rx="16" fill="#f8fafc" stroke="#c8d1dc" stroke-width="2"/>
   <text class="smalll" x="812" y="796">失败、取消与超时</text>
-  <text class="smalll" x="812" y="830">RPC 返回 error 按回合完成，错误由 command/done 通知显示</text>
-  <text class="smalll" x="812" y="862">停止合成回合立即取消并释放；超时尽力取消 DSH 命令</text>
-  <text class="smalll" x="812" y="890">提前确认且尚无真实 DSH 回合时拒绝 steer 与新提示</text>
+  <text class="smalll" x="812" y="830">命令回报错误时按完成处理，错误仍由现有通知显示</text>
+  <text class="smalll" x="812" y="862">停止临时回合立即取消并释放；超时尽力取消 DSH 命令</text>
+  <text class="smalll" x="812" y="890">命令尚未结束时拒绝 steer 与新输入</text>
 
   <rect x="60" y="945" width="1480" height="170" rx="24" fill="#eef2f7"/>
   <text class="section" x="88" y="993">结果与当前状态</text>
 
   <rect x="88" y="1015" width="840" height="80" rx="14" fill="#fff" stroke="#a9b4c2" stroke-width="2"/>
   <text class="smalll" x="110" y="1046">已测：类型检查、438 项单测（3 项环境跳过）、真实 dsh 0.4.0-rc.2 隔离验证</text>
-  <text class="smalll" x="110" y="1076">Paseo 0.16.0 / 0.21.2 / 0.22.4 宿主 E2E；未测报告者本机 154 秒压缩与桌面/手机界面</text>
+  <text class="smalll" x="110" y="1076">Paseo 0.16/0.21/0.22/0.23 宿主 E2E；未测 154 秒压缩与桌面/手机界面</text>
 
   <rect x="960" y="1010" width="552" height="90" rx="14" fill="#fff8e8" stroke="#b58a2a" stroke-width="3"/>
-  <text class="status" x="1236" y="1042">候选 0.4.2 · 尚未合并发布</text>
-  <text class="status2" x="1236" y="1070">等待本人批准合并与发布</text>
-  <text class="status2" x="1236" y="1092">批准后核验 Actions / npm / tag / tarball</text>
+  <text class="status" x="1236" y="1042">0.4.2 · 尚未合并发布</text>
+  <text class="status2" x="1236" y="1070">修复在 PR #131，尚未合并或发布</text>
+  <text class="status2" x="1236" y="1092">发布后可在 Paseo 插件设置中更新</text>
 </svg>
