@@ -29,7 +29,7 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/130
   - issue #81 已用 `DshBridge.request(method, params, timeoutMs)` 给 `session.list` 单独的 `LIST_SESSIONS_TIMEOUT_MS = 120_000`，保留默认 30 秒；本次沿用同一模式。当前 `runCommand()` 在 `server/provider.ts:1085-1114` 调用 `session.command` 时没有传超时，继承 `server/bridge-client.ts:52` 的 30 秒。
   - issue #101 引入的 `Dispatch`、`dispatch.deferred`、`turnMeasurement`、`acceptTurn`、`finishTurn` 负责“终态在 RPC 返回前到达就先存起来、只结算一次”和回合指标：完成回合计 `Turns` 与 footer 指标，失败/取消不计。`docs/server-architecture.md:160-162` 写明每回合恰好一个终态、斜杠命令当前行为以及指标计时规则。
   - issue #108/PR #109 已确认宿主 30 秒外层 RPC 时限和“超时不取消底层任务”的语义；issue #116/PR #117 要求关闭/故障时每个活动回合恰好结算一次并清理桥接。历史上没有专门处理 `/compact` 或 `session.command` 超时的 issue/PR。
-  - 冲突裁决一：DSH 明确 `/compact` 不消耗模型回合，且 `Turns` 在恢复会话时按原生 `turn/end` 重新计数。若把提前确认产生的合成命令回合计入 `Turns`，同一会话重开后数字会回退。因此只有“命令确实唤起了 DSH 回合”才走原 `finishTurn()` 与指标；没有 DSH 回合的合成命令回合只发终态，不增加 `Turns`、不带 footer 指标、不写会话计量。
+  - 冲突裁决一：DSH 明确 `/compact` 不消耗模型回合，且 `Turns` 在恢复会话时按原生 `turn/end` 重新计数。若把提前确认产生的合成命令回合计入 `Turns`，同一会话重开后数字会回退。因此只有“命令确实唤起了 DSH 回合”才走原 `finishTurn()` 与指标；没有 DSH 回合的合成命令回合只发终态，不增加 `Turns`，不带 footer 指标。
   - 冲突裁决二：DSH 把 `/compact` 的预期失败作为正常 RPC 结果 `{kind:"error", text}` 返回，并已发出 `command/done` 错误通知；提前确认后的这种结果仍按回合完成结算（错误由已有通知展示），避免同一错误显示两次。只有 RPC 拒绝、超时和用户取消才分别结算为失败或取消。
   - 冲突裁决三：真实 DSH 回合时间必须来自 DSH `turn/start`/`turn/end`，不能被 2 秒确认时间污染。提前确认本身不启动计时；若之后出现真实 `turn/start`，再按该事件时间建立计时并走正常 `finishTurn()`。
 
@@ -39,8 +39,8 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/130
 
 - **宽限窗口**：命令 RPC 发出后的 2 秒（`COMMAND_ACK_GRACE_MS`），用于让普通短命令走原有路径。
 - **提前确认（ack）**：宽限窗口到期命令仍未返回时，向 Paseo 发出 `prompt_result {type:"turn"}` 和 `session.turn started`，让发送请求结束；此后不再发第二个 `prompt_result`。
-- **合成命令回合**：提前确认产生、但没有观察到任何真实 DSH 回合信号（`turn/start`、`running` 状态）的回合；它只存在于 Paseo 的活动状态里，用来表示命令仍在执行。
-- **真实 DSH 回合**：提前确认前后收到 `turn/start` 或 `running` 状态的回合；它沿用现有 DSH 回合逻辑与指标。
+- **合成命令回合**：提前确认产生、但没有观察到任何真实 DSH 回合信号（`turn/start`、`turn/end` 或 `running` 状态）的回合；它只存在于 Paseo 的活动状态里，用来表示命令仍在执行。
+- **真实 DSH 回合**：提前确认前后收到 `turn/start`、`turn/end` 或 `running` 状态的回合；它沿用现有 DSH 回合逻辑与指标。
 
 ### 改什么，数据如何流动
 
@@ -48,16 +48,16 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/130
    - 新增 `SESSION_COMMAND_TIMEOUT_MS = 30 * 60_000`，与 `DEFAULT_REQUEST_TIMEOUT_MS`、`LIST_SESSIONS_TIMEOUT_MS` 并列；仅 `runCommand()` 的 `session.command` 请求使用它。`setPlanMode()` 是会话打开时的快速 `/plan` 开关，保留默认 30 秒时限。
    - 请求超时改为抛出 `BridgeRequestTimeoutError`（错误文本保持 `DSH bridge request timed out: <method>` 不变），让 Provider 能可靠区分命令超过 30 分钟和其他桥接失败。超时后由 Provider 用独立的短时限（`COMMAND_CANCEL_TIMEOUT_MS = 5_000`）尽力发一次 `session.cancel`；失败忽略，不阻塞失败回合结算。
 2. **命令分发的状态与归属**（`server/provider.ts`）：
-   - `Dispatch` 增加命令字段：`commandTurnId`（`dsh-command-<clientMessageId>`）、`acknowledged`、`observedTurn`（收到过真实 DSH `turn/start` 或 `running` 状态）、`ackTimer`。`beginDispatch()` 清空 `cancelRequested`，避免上一次取消遗留到下一次输入；`finishDispatch()` 清计时器，仅当没有活动回合时清 `turnMeasurement` 与 `cancelRequested`。
+   - `Dispatch` 区分普通提示与命令两种变体；命令变体携带 `commandTurnId`（`dsh-command-<clientMessageId>`）、`acknowledged`、`observedTurn`（收到过真实 DSH `turn/start`、`turn/end` 或 `running` 状态）与 `ackTimer`。`beginDispatch()` 清空 `cancelRequested`，避免上一次取消遗留到下一次输入；`releaseDispatch()` 清计时器，只有仍持有 `session.dispatch` 时才释放它，并仅在没有活动回合时清 `turnMeasurement` 与 `cancelRequested`。
    - `runCommand()` 启动 `session.command` 请求（30 分钟时限）并立即挂好成功/失败处理器（避免计时器先赢后出现未处理拒绝），再与 2 秒计时器竞速。**前台路径只负责宽限前结束的情况**；**提前确认后由后台 watcher 接管清理与结算**，前台 `runCommand()` 直接返回以释放 `session.lane`。
    - 判断合成回合的辅助条件：`dispatch.kind === "command" && dispatch.acknowledged && !dispatch.observedTurn && session.activeTurnId === dispatch.commandTurnId`。
    - `acceptTurn()`/`startTurn()` 增加可选“是否启动计时”参数：普通提示和宽限前结束的命令保持启动计时；提前确认传 `false`，让之后的真实 `turn/start` 能按 DSH 事件时间建立计时。宽限前已收到 `dispatch.deferred` 的提前确认仍先发 `started` 再用已有终态结算（该终态来自真实 DSH 回合，仍走 `finishTurn()`）。
    - 事件路由：
      - `turn/start`：若存在命令 dispatch，标记 `observedTurn = true`；若尚无 `turnMeasurement`，按事件时间建立计时；仅当当前没有活动回合，且没有 dispatch 或该 dispatch 已提前确认时，才启动 DSH 自主回合（避免吞掉命令唤起的后续回合）。
-     - `turn/end`：只有“没有活动回合且存在未提前确认的 dispatch”才写入 `dispatch.deferred`；否则走 `finishTurn()`（真实 DSH 回合，正常计指标和 `Turns`）。
-     - `session.status` 的 `running`：标记 `sawRunning`，命令 dispatch 同时标记 `observedTurn = true`；`idle` 时若仍是“没有观察到真实回合的合成命令回合”，忽略这次状态（`/compact` 维护任务保持 `idle`，不能据此提前结束）；否则沿用现有 `finishTurn()` 或为未确认 dispatch 记录终态。
-     - `session.interrupt`：设置 `cancelRequested` 并发送 `session.cancel`。取消成功后，如果当前是没有观察到真实回合的合成命令回合，立即 `finishCommandTurn(canceled)`，满足 Paseo 约 2 秒的中断结算等待；真实 DSH 回合仍等它的 `turn/end`/`idle` 结算。取消 RPC 失败时沿用现有请求失败路径，不伪报已停止。
-     - 取消状态在 `beginDispatch()`/`finishDispatch()`/终态结算时清理；提前确认前取消则计时器不再启动回合，维持原 `prompt_result failed` 路径。
+     - `turn/end`：命令 dispatch 同时标记 `observedTurn = true`；只有“没有活动回合且存在未提前确认的 dispatch”才写入 `dispatch.deferred`；否则走 `finishTurn()`（真实 DSH 回合，正常计指标和 `Turns`）。
+     - `session.status` 的 `running`：标记 `sawRunning`，命令 dispatch 同时标记 `observedTurn = true`（只有 `turn/start` 会按事件时间建立计时；仅有 `running` 状态的真实回合仍会增加 `Turns`，但可能没有 footer 计时）；`idle` 时若仍是“没有观察到真实回合的合成命令回合”，忽略这次状态（`/compact` 维护任务保持 `idle`，不能据此提前结束）；否则沿用现有 `finishTurn()` 或为未确认 dispatch 记录终态。
+     - `session.interrupt`：设置 `cancelRequested` 并发送 `session.cancel`。取消成功后，如果当前是没有观察到真实回合的合成命令回合，立即 `finishCommandTurn(canceled)` 并释放该命令 dispatch，满足 Paseo 约 2 秒的中断结算等待，下一条提示不用等迟到的命令 RPC；真实 DSH 回合仍等它的 `turn/end`/`idle` 结算。取消 RPC 失败时清掉本次 `cancelRequested` 并沿用现有请求失败路径，不伪报已停止。
+     - 取消状态在 `beginDispatch()`/`releaseDispatch()`/终态结算时清理；提前确认前取消则计时器不再启动回合，维持原 `prompt_result failed` 路径。
 3. **结算规则（后台 watcher）**：
    - RPC 最终返回或拒绝后先清理计时器并释放本次 `dispatch`；若会话已关闭，或该回合已被 DSH 事件结算（`activeTurnId` 不是本次命令回合），只做清理，不再发事件。
    - 仍在本次合成命令回合上：
@@ -65,10 +65,10 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/130
      - RPC 返回且 `result.running`、`dispatch.sawRunning` 或 `dispatch.observedTurn` 为真：说明命令唤起了真实 DSH 回合，保持回合打开，交给后续 `turn/end`/`idle` 走 `finishTurn()`；本次 RPC 结果只清理 dispatch。
      - 否则是不产生回合的命令（如 `/compact`）：按 `cancelRequested` 结算为 `canceled`，否则 `completed`（包含 `result.kind:"error"` 的预期失败）。之后刷新命令列表。
    - 新增 `finishCommandTurn()`：只发 `session.turn` 终态、清 `activeTurnId`/`cancelRequested`/`turnMeasurement` 并触发一次命令列表刷新；不增加 `turnsCompleted`、不发 footer/会话指标。真实 DSH 回合继续用 `finishTurn()`。
-   - 提前确认后 Paseo 可能发来 `steer`：`promptSession()` 的 steer 路径先检查合成命令回合，若是则直接以 `prompt_result failed` 拒绝（提示等待命令结束），不向空闲的 DSH agent 发 `session.steer`。
+   - 命令已提前确认、其 RPC 尚未结束且尚未观察到真实 DSH 回合时，Paseo 可能发来 `steer`：`promptSession()` 的 steer 路径直接以 `prompt_result failed` 拒绝（提示等待命令结束），不向空闲的 DSH agent 发 `session.steer`。
    - 会话关闭/桥接故障：关闭或故障发生在提前确认前时，待定请求被拒绝，前台仍发出唯一一次 `prompt_result failed`，不产生回合；发生在提前确认后时，由现有 `closeSession()`/`failSession()` 发出唯一的 `canceled`/`failed` 终态，后台 watcher 只清理，不再发事件。两处都清除提前确认计时器，避免关闭后再冒出回合。
 
-### 命令时序对照片
+### 命令时序对照表
 
 | 时刻 / 事件 | `prompt_result` | `session.turn` | dispatch / lane | 计时与指标 |
 |---|---|---|---|---|
@@ -77,12 +77,12 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/130
 | 宽限内 RPC 成功且 `running`/`sawRunning` | `turn` | `started`，之后由 DSH 事件结束 | 清 dispatch，释放 lane | 沿用现有 DSH 回合计时 |
 | 宽限内 RPC 拒绝 | `failed` | 无 | 清 dispatch，释放 lane | 无；超时则尽力取消命令 |
 | 2 秒到期，仍在运行且未取消 | `turn`（只一次） | `started`（不启动计时） | 保留 dispatch 与活动回合，释放 lane | 等待真实事件或 RPC 结算 |
-| 提前确认后出现 `turn/start`/`running` | 无第二个结果 | 同一 `turnId` 继续 | 标记真实回合 | 由 `turn/start` 时间建立计时，后续 `finishTurn()` 计 `Turns` |
+| 提前确认后出现 `turn/start`/`turn/end`/`running` | 无第二个结果 | 同一 `turnId` 继续 | 标记真实回合，dispatch 由迟到 RPC 清理 | 由 `turn/start` 时间建立计时，后续 `finishTurn()` 计 `Turns` |
 | 提前确认后 RPC 成功且无真实回合 | 无第二个结果 | 一次 `completed`/`canceled`（合成） | 清 dispatch | 不加 `Turns`、无 footer 指标；刷新命令列表 |
 | 提前确认后 RPC 拒绝 | 无第二个结果 | 一次 `failed`/`canceled`（合成） | 清 dispatch | 超时先尽力取消 DSH 命令；刷新命令列表 |
-| 提前确认后 DSH 真实回合先结束 | 无第二个结果 | 由 `finishTurn()` 结束一次 | 清 dispatch | 按真实 DSH 回合计指标；迟到 RPC 不再改状态 |
+| 提前确认后 DSH 真实回合先结束 | 无第二个结果 | 由 `finishTurn()` 结束一次 | dispatch 保留到迟到 RPC 返回再清；迟到 RPC 不再发终态 | 按真实 DSH 回合计指标 |
 | 提前确认后用户停止 | 无第二个结果 | 合成回合立即 `canceled`；真实回合等 DSH 结束为 `canceled` | 清 dispatch 由 RPC 结束触发 | 无指标；刷新命令列表 |
-| 提前确认前/后关闭或故障 | 确认前发一次 `failed` 或连接关闭；确认后无新结果 | 确认后由关闭/故障发一次 `canceled`/`failed` | 清除计时器与 dispatch；迟到回调只清理 | 无指标 |
+| 提前确认前/后关闭或故障 | 确认前发一次 `failed` 或连接关闭；确认后无新结果 | 确认后由关闭/故障发一次 `canceled`/`failed` | 计时器同步清除；dispatch 由迟到回调释放且只清理 | 无指标 |
 
 ### 施工顺序
 
@@ -94,7 +94,7 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/130
 
 ### 文档
 
-`docs/server-architecture.md` 更新为当前事实：`session.command` 有 30 分钟独立时限；2 秒宽限后仍未结束则上报为活动回合，期间可停止，完成/失败/取消后恰好结算并刷新命令列表；命令唤起的真实 DSH 回合仍按 DSH 回合计时与 `Turns`；不产生 DSH 回合的合成命令回合不进入回合指标；提前确认后的合成回合不接受 steer；超时只尽力取消 DSH 命令并结算失败。
+`docs/server-architecture.md` 更新为当前事实：`session.command` 有 30 分钟独立时限；2 秒宽限后仍未结束则上报为活动回合，期间可停止，完成/失败/取消后恰好结算并刷新命令列表；命令唤起的真实 DSH 回合仍按 DSH 回合计时与 `Turns`；不产生 DSH 回合的合成命令回合不进入回合指标，RPC 返回 `kind:"error"` 时按完成结算并由 `command/done` 通知展示错误；提前确认且尚无真实 DSH 回合时拒绝 steer；停止合成回合立即结算为取消；超时只尽力取消 DSH 命令并结算失败。
 
 ### 兼容与回退
 
@@ -114,7 +114,7 @@ Issue: https://github.com/Jecvay/paseo-dsh-direct/issues/130
 
 ## 怎么算做完
 
-- 单测覆盖：`session.command` 只由 `runCommand` 使用 30 分钟时限而 `setPlanMode` 保持默认；短命令保持 `completed`/无回合；2 秒提前确认只发一次 `turn` 与 `started`，RPC 完成后只发一次 `completed`/`canceled`、刷新命令列表、不增加 `Turns` 且无 footer 指标；`kind:"error"` 结果在确认后按完成结算；确认前失败仍为 `prompt_result failed` 且无回合；确认后失败/超时只发一次 `failed`，超时触发一次 `session.cancel`；确认后取消立即结算一次 `canceled`，迟到 RPC 不改状态；取消发生在宽限前时计时器不再启动回合，且连续两条命令不会被遗留取消状态影响；提前确认期间 steer 被拒绝、新提示被拒绝、`session.interrupt` 可立即调用、`session.can_stop_runtime` 返回 false；命令唤起的真实回合在宽限前、宽限后、`turn/end` 早于 RPC 返回三种时序下都只有一个 `started` 与一个终态，且 footer 的 Elapsed 从 DSH `turn/start` 时间起算；关闭/故障发生在确认前和确认后都只有一个应有终态、计时器清理、无未处理拒绝和迟到事件。
+- 单测覆盖：`session.command` 只由 `runCommand` 使用 30 分钟时限而 `setPlanMode` 保持默认；纯命令在 RPC 同步抛错时释放 dispatch 且后续提示可用；短命令保持 `completed`/无回合；2 秒提前确认只发一次 `turn` 与 `started`，RPC 完成后只发一次 `completed`/`canceled`、刷新命令列表、不增加 `Turns` 且无 footer 指标，发布后 lane 可继续接收普通提示；`command/done` 先于 RPC 到达不会提前结束合成回合；`kind:"error"` 结果在确认后按完成结算；确认前失败仍为 `prompt_result failed` 且无回合；确认后失败/超时只发一次 `failed`，超时尽力发一次带 5 秒上限的 `session.cancel`，即使取消请求失败也正常结算；确认后取消立即结算一次 `canceled` 并释放 dispatch，下一条提示可立即进入，迟到 RPC 不改状态；取消发生在宽限前时计时器不再启动回合，且连续两条命令不会被遗留取消状态影响；取消 RPC 失败时回合保持活动并可正常完成；提前确认期间 steer 被拒绝、新提示被拒绝、`session.interrupt` 可立即调用、`session.can_stop_runtime` 返回 false；命令唤起的真实回合在宽限前、宽限后、`turn/end` 早于 RPC 返回三种时序下都只有一个 `started` 与一个终态，且 footer 的 Elapsed 从 DSH `turn/start` 时间起算、会话 `Turns` 为 1；关闭/故障发生在确认前和确认后都只有一个应有终态、计时器清理、无未处理拒绝和迟到事件。
 - `npm run build`、`npm run typecheck`、`npm test`、`npm run verify:generated`、`npm run verify:notes`、`npm run verify:docs`、`npm run verify:package` 通过；`git diff --check` 干净。
 - 在隔离临时 home/profile 用真实 dsh 0.4.0-rc.2 验证命令路径与关闭清理；在已安装的 Paseo 0.16.0、0.21.2、0.22.4 宿主隔离 E2E 中确认不回归（Paseo 0.23.2 若一并验证则记录版本与结果，未覆盖的版本如实列为未验证）。真实报告者的本机模型、154 秒压缩和移动端界面无法在本机复现，明确记录为未验证。
 - 四路 simplify 与独立 code review 完成并处理阻断问题；SVG 图解与 PR 纳入最终提交；issue 评论仅面向报告者说明修复与版本；向本人请示合并与发布并取得对当前完整 HEAD 的明确批准后，才合并并核验 Actions/npm/dist-tag/tag/tarball。
