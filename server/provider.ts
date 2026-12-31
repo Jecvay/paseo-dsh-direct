@@ -194,7 +194,7 @@ interface SessionState {
   children: Map<string, ChildSessionState>;
   pendingSubagentCalls: Map<string, PendingSubagentCall[]>;
   activeTurnId: string | null;
-  cancelRequested: boolean;
+  cancelRequest: Promise<BridgeMethods["session.cancel"]["result"]> | null;
   dispatch: Dispatch | null;
   /** Latest cumulative token usage reported by the bridge. */
   lastUsage?: BridgeUsage;
@@ -619,7 +619,7 @@ function listenToSessionBridge(
           return;
         }
         session.coalescer.flush(session.nativeId);
-        const terminal: TurnTerminal = { state: session.cancelRequested ? "canceled" : "completed" };
+        const terminal: TurnTerminal = { state: session.cancelRequest ? "canceled" : "completed" };
         const report = terminalReport(session, terminal, Date.now());
         if (session.activeTurnId) {
           // `/compact` runs maintenance while the public agent status stays idle;
@@ -647,7 +647,7 @@ function listenToSessionBridge(
         finishChildTurn(
           session,
           child,
-          { state: session.cancelRequested ? "canceled" : "completed" },
+          { state: session.cancelRequest ? "canceled" : "completed" },
           emit,
         );
       }
@@ -941,7 +941,7 @@ async function openSession(
       children: new Map(),
       pendingSubagentCalls: new Map(),
       activeTurnId: null,
-      cancelRequested: false,
+      cancelRequest: null,
       dispatch: null,
       lastUsage: opened.usage,
       usageBaselineKnown: Boolean(opened.usage && hasTokenTotals(opened.usage)) || !nativeId,
@@ -1223,7 +1223,7 @@ function settlePendingCommand(
 function beginDispatch(session: SessionState, kind: "prompt", clientMessageId: string): PromptDispatch;
 function beginDispatch(session: SessionState, kind: "command", clientMessageId: string): CommandDispatch;
 function beginDispatch(session: SessionState, kind: Dispatch["kind"], clientMessageId: string): Dispatch {
-  session.cancelRequested = false;
+  session.cancelRequest = null;
   const base = {
     clientMessageId,
     sawRunning: false,
@@ -1292,7 +1292,7 @@ function settleAcknowledgedCommand(
     cancelCommandAfterTimeout(session, outcome.error);
     finishCommandTurn(
       session,
-      session.cancelRequested
+      session.cancelRequest
         ? { state: "canceled" }
         : { state: "failed", error: { message: errorMessage(outcome.error) } },
       emit,
@@ -1302,7 +1302,7 @@ function settleAcknowledgedCommand(
   if (outcome.result.running) return;
   finishCommandTurn(
     session,
-    session.cancelRequested ? { state: "canceled" } : { state: "completed" },
+    session.cancelRequest ? { state: "canceled" } : { state: "completed" },
     emit,
   );
 }
@@ -1336,7 +1336,7 @@ function releaseDispatch(session: SessionState, dispatch: Dispatch): void {
   session.dispatch = null;
   if (!session.activeTurnId) {
     session.turnMeasurement = undefined;
-    session.cancelRequested = false;
+    session.cancelRequest = null;
   }
 }
 
@@ -1379,15 +1379,12 @@ async function interruptSession(
 ): Promise<void> {
   const session = requireSession(state.sessions, input.sessionId);
   const dispatch = session.dispatch;
-  const turnId = session.activeTurnId;
-  const stillTarget = () =>
-    (dispatch !== null && session.dispatch === dispatch) ||
-    (turnId !== null && session.activeTurnId === turnId);
-  session.cancelRequested = true;
+  // Concurrent stops share a single request until the operation ends or cancellation fails.
+  const cancel = session.cancelRequest ??= session.bridge.request("session.cancel", { sessionId: session.nativeId });
   try {
-    await session.bridge.request("session.cancel", { sessionId: session.nativeId });
+    await cancel;
   } catch (error) {
-    if (stillTarget()) session.cancelRequested = false;
+    if (session.cancelRequest === cancel) session.cancelRequest = null;
     throw error;
   }
   if (dispatch && session.dispatch === dispatch && isSyntheticCommandTurn(session)) {
@@ -1460,9 +1457,7 @@ async function configureSession(
     ...(permissionPreset ? { permissionPreset } : {}),
     ...(typeof teamMode === "boolean" ? { teamMode } : {}),
   });
-  session.config = selection
-    ? { ...next, thinkingOption: selection.reasoningEffort }
-    : next;
+  session.config = { ...next, thinkingOption: configured.model?.reasoningEffort };
   session.open = {
     ...session.open,
     model: configured.model,
@@ -2551,7 +2546,7 @@ function startTurn(
   preserveCancel = false,
 ): void {
   session.activeTurnId = turnId;
-  if (!preserveCancel) session.cancelRequested = false;
+  if (!preserveCancel) session.cancelRequest = null;
   if (measure) beginTurnMeasurement(session, Date.now());
   emit({ type: "session.turn", sessionId: session.paseoId, turnId, state: "started" });
 }
@@ -2662,7 +2657,7 @@ function endRootTurn(
     ...(terminal.metrics?.length ? { metrics: terminal.metrics } : {}),
   });
   session.activeTurnId = null;
-  session.cancelRequested = false;
+  session.cancelRequest = null;
   session.turnMeasurement = undefined;
   if (options.countTurn) {
     if (terminal.state === "completed") session.turnsCompleted += 1;

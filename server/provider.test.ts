@@ -858,7 +858,9 @@ describe("dsh provider", () => {
     });
     await tick();
     await connection.send({ type: "session.interrupt", requestId: "int-race", sessionId: "paseo-1" });
+    await connection.send({ type: "session.interrupt", requestId: "int-repeat", sessionId: "paseo-1" });
     await tick();
+    assert.equal(bridge.calls.filter(call => call.method === "session.cancel").length, 1);
     t.mock.timers.tick(2_000);
     await flushTicks();
     assert.ok(events.some((event) =>
@@ -872,6 +874,7 @@ describe("dsh provider", () => {
     cancelGate.resolve();
     await flushTicks();
     assert.ok(events.some((event) => event.type === "request.failed" && event.requestId === "int-race"));
+    assert.ok(events.some((event) => event.type === "request.failed" && event.requestId === "int-repeat"));
     assert.deepEqual(
       events.filter((event) => event.type === "session.turn").map((event) => event.state),
       ["started"],
@@ -3788,6 +3791,20 @@ describe("dsh provider model catalog and fallback", () => {
     await tick();
     const configured = bridge.calls.find(call => call.method === "session.configure");
     assert.deepEqual((configured?.params as { model?: unknown }).model, { provider: "account", model: "fast" });
+    await connection.close();
+  });
+
+  it("reports the configured effort returned by DSH even when DSH omits the requested effort", async () => {
+    const bridge = new FakeBridge();
+    const { connection, events } = await openSession(bridge);
+    // The fake bridge returns no explicit effort, like an adapter resolving its own default.
+    await connection.send({
+      type: "session.configure", requestId: "effort", sessionId: "paseo-1", changes: { thinkingOption: "high" },
+    });
+    await tick();
+    const configured = events.findLast(event => event.type === "session.config");
+    assert.ok(configured?.type === "session.config");
+    assert.equal(configured.config.thinkingOption, undefined);
     await connection.close();
   });
 

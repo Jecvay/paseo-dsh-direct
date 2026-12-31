@@ -217,6 +217,7 @@ test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_
     const compactElapsed = Date.now() - compactStarted;
     assert.equal(compactResult.status, "idle", JSON.stringify(compactResult));
     assert.equal(fixture.requests.length, compactRequestsBefore + 1, "compaction must issue one real model request");
+    assert.match(JSON.stringify(fixture.requests.at(-1)?.messages), /fixture-first/, "compaction must include session history");
     assert.ok(compactElapsed >= delayMs, `compaction finished before the delayed response: ${compactElapsed}ms`);
     const compacted = await timelineItems();
     assert.ok(compacted.some((item: any) => item.type === "compaction" && item.status === "completed" && item.trigger === "manual"), "manual compaction must complete in the timeline");
