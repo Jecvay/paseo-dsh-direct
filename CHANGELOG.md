@@ -2,10 +2,17 @@
 
 ## 0.4.2
 
-- Choose from models available in the active DSH profile. New sessions use an available model if the configured default is missing. The model picker respects each model's default reasoning effort. Resumed sessions keep their recorded selection.
-- Track DSH tasks above the composer and in the timeline. Successful `todo_write` calls no longer clutter the conversation. Failed top-level calls remain visible.
-- Run long commands such as `/compact` for up to 30 minutes. After two seconds you can see and stop the command as an active turn. Maintenance commands do not increase the model turn count.
-- Update in Settings → Plugins and reload. To use providers configured in DSH Desktop, [merge their settings into the active profile](docs/en/installation.md#share-model-providers-with-other-dsh-profiles).
+### 🎉 Hello, 2027! · New Year Edition
+
+Our first release of 2027 makes it easier to choose a model, follow your agent’s progress, and stop a long command in Paseo.
+
+- **Choose your model.** Pick from models available in the active DSH profile. New sessions use an available model if the configured default is missing. The model picker respects each model's default reasoning effort. Resumed sessions keep their recorded selection.
+- **Follow progress.** Track DSH tasks above the composer and in the timeline. Successful `todo_write` calls no longer clutter the conversation. Failed top-level calls remain visible.
+- **Stay in control.** Run long commands such as `/compact` for up to 30 minutes. After two seconds you can see and stop the command as an active turn. Maintenance commands do not increase the model turn count.
+
+Update in Settings → Plugins and reload. To use providers configured in DSH Desktop, [merge their settings into the active profile](docs/en/installation.md#share-model-providers-with-other-dsh-profiles).
+
+Thanks to everyone who opened an issue, contributed code, or used the plugin this past year. Happy hacking in 2027! 🥂
 
 ## 0.4.1
 
