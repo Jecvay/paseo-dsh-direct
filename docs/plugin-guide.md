@@ -133,7 +133,7 @@ Paseo 提供的会话环境变量传入该会话的 DSH 子进程。已有历史
 
 `npm run smoke:bridge` 构建桥接并验证真实 profile 的目录、历史读取和关闭，不调用模型；默认 profile 不存在时会先创建它，未配置子代理模型时会执行首次全选初始化。`npm run smoke:bridge -- --prompt` 额外创建测试会话、调用模型并恢复历史，会产生模型用量。
 
-Daemon 集成 E2E 在 Linux 上使用 Paseo 0.16.0、0.21.2 或 0.22.4 和真实的 dsh 0.4。`PASEO_HOST_SERVER` 指向已安装的 `@getpaseo/server` 包目录；测试不下载依赖。先执行 `npm run build`，再运行：
+Daemon 集成 E2E 在 Linux 上使用 Paseo 0.16.0、0.21.2、0.22.4 或 0.23.2 和真实的 dsh 0.4。`PASEO_HOST_SERVER` 指向已安装的 `@getpaseo/server` 包目录；测试不下载依赖。先执行 `npm run build`，再运行：
 
 ```bash
 PASEO_HOST_E2E=1 PASEO_HOST_SERVER=/abs/preinstalled/@getpaseo/server PASEO_DSH_EXECUTABLE=/abs/preinstalled/dsh npx --no-install tsx --test scripts/paseo-host.e2e.test.ts
@@ -141,7 +141,7 @@ PASEO_HOST_E2E=1 PASEO_HOST_SERVER=/abs/preinstalled/@getpaseo/server PASEO_DSH_
 
 测试使用临时 Paseo 与 DSH home，以及仅监听 loopback 的脚本模型服务，不请求远端模型。具体断言以 `scripts/paseo-host.e2e.test.ts` 为准，实测范围记录在 [兼容性说明](compatibility.md)。未设置 `PASEO_HOST_E2E=1` 时跳过该测试；单元测试通过不代表这项集成验证已完成。
 
-计划审核的隔离集成测试使用预先安装的 Paseo 0.16.0、0.21.2 或 0.22.4，搭配 dsh 0.4.x，覆盖完整正文、批准后退出计划模式、继续规划后重提、中断及历史恢复。仅 Linux 运行，不调用远端模型，不修改当前 daemon 或用户 profile。先构建，再将以下路径替换为实际安装位置；dsh 使用真实可执行文件，不使用依赖用户 home 配置的版本管理器 shim：
+计划审核的隔离集成测试使用预先安装的 Paseo 0.16.0、0.21.2、0.22.4 或 0.23.2，搭配 dsh 0.4.x，覆盖完整正文、批准后退出计划模式、继续规划后重提、中断及历史恢复。仅 Linux 运行，不调用远端模型，不修改当前 daemon 或用户 profile。先构建，再将以下路径替换为实际安装位置；dsh 使用真实可执行文件，不使用依赖用户 home 配置的版本管理器 shim：
 
 ```bash
 PASEO_PLAN_REVIEW_E2E=1 PASEO_PLAN_REVIEW_SERVER=/abs/preinstalled/@getpaseo/server PASEO_DSH_EXECUTABLE=/abs/preinstalled/dsh npx --no-install tsx --test scripts/plan-review.e2e.test.ts

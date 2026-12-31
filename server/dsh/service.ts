@@ -25,6 +25,7 @@ import type {
   PromptPart,
   SlashCommand,
 } from "../../shared/bridge-protocol.js";
+import { isPrunedToolResult } from "../tool-result.js";
 import { SubagentSettings } from "./subagent-settings.js";
 import { canStopSessionRuntime, SubagentRunTracker } from "./runtime-safety.js";
 import { MAX_BRIDGE_JOB_OUTPUT_BYTES, slashLine } from "../../shared/bridge-protocol.js";
@@ -990,11 +991,9 @@ export class BridgeService {
     for (const provider of llm.listProviders()) {
       try {
         for (const model of await llm.listModels(provider.id)) {
-          let reasoningEfforts: BridgeCatalog["models"][number]["reasoningEfforts"];
+          let reasoning: Awaited<ReturnType<NonNullable<HostServices["llm"]["resolveModelInfo"]>>>["reasoning"];
           try {
-            reasoningEfforts = (
-              await llm.resolveModelInfo?.(provider.id, model.id)
-            )?.reasoning?.efforts;
+            reasoning = (await llm.resolveModelInfo?.(provider.id, model.id))?.reasoning;
           } catch {
             /* Optional capability discovery may be unavailable for this route. */
           }
@@ -1004,7 +1003,10 @@ export class BridgeService {
             model: model.id,
             name: model.name ?? model.id,
             providerName: provider.name ?? provider.id,
-            reasoningEfforts,
+            reasoningEfforts: reasoning?.efforts,
+            ...(reasoning?.defaultEffort !== undefined
+              ? { defaultEffort: reasoning.defaultEffort }
+              : {}),
           });
         }
       } catch {
@@ -1013,6 +1015,11 @@ export class BridgeService {
     }
     const presetsList = await presets.list();
     const defaultModel = resolveDefaultModel(models, configuredDefault);
+    const defaultModelFallback =
+      configuredDefault !== undefined &&
+      defaultModel !== undefined &&
+      (defaultModel.provider !== configuredDefault.provider ||
+        defaultModel.model !== configuredDefault.model);
     const result: BridgeCatalog = {
       models,
       presets: presetsList
@@ -1023,6 +1030,7 @@ export class BridgeService {
           description: preset.description,
         })),
       defaultModel,
+      ...(defaultModelFallback ? { defaultModelFallback: true } : {}),
       defaultPreset: presets.defaultId,
       ...(permission && this.ctx.get("commands")
         ? {
@@ -1942,6 +1950,7 @@ function toolResultText(event: DshSessionEvent): string {
  * `data` instead of nested under `message`.
  */
 function imageMessageOf(event: DshSessionEvent): JsonObject | undefined {
+  if (isPrunedToolResult(event)) return undefined;
   const data = event.data;
   if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
   const message = (data as Record<string, unknown>).message;

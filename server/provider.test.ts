@@ -886,6 +886,61 @@ describe("dsh provider", () => {
     await connection.close();
   });
 
+  for (const failure of [false, true]) {
+    it(`isolates a late cancel ${failure ? "failure" : "success"} from the next command`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const bridge = new FakeBridge();
+      const { connection, events } = await openSession(bridge);
+      const sessionId = "paseo-1";
+      const start = async (clientMessageId: string, gate: Promise<void>) => {
+        bridge.commandGate = gate;
+        await connection.send({
+          type: "session.prompt", sessionId,
+          prompt: { clientMessageId, delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+        });
+        await tick();
+      };
+      const cancel = async (requestId: string, gate: Promise<void>) => {
+        bridge.cancelGate = gate;
+        await connection.send({ type: "session.interrupt", requestId, sessionId });
+        await flushTicks();
+      };
+      const states = () => events.flatMap(event =>
+        event.type === "session.turn" && event.turnId === "dsh-command-second" ? [event.state] : []);
+
+      const first = deferred<void>();
+      const firstCancel = deferred<void>();
+      await start("first", first.promise);
+      t.mock.timers.tick(2_000);
+      await flushTicks();
+      await cancel("stop-first", firstCancel.promise);
+      first.resolve();
+      await flushTicks(4);
+
+      const second = deferred<void>();
+      const secondCancel = deferred<void>();
+      await start("second", second.promise);
+      if (failure) await cancel("stop-second", secondCancel.promise);
+      t.mock.timers.tick(2_000);
+      await flushTicks();
+      if (failure) firstCancel.reject(new Error("first cancel failed"));
+      else firstCancel.resolve();
+      await flushTicks();
+      const response = failure ? "request.failed" : "request.completed";
+      assert.ok(events.some(event => event.type === response && event.requestId === "stop-first"));
+      assert.deepEqual(states(), ["started"]);
+
+      second.resolve();
+      await flushTicks(4);
+      const expected = ["started", failure ? "canceled" : "completed"];
+      assert.deepEqual(states(), expected);
+      secondCancel.resolve();
+      await flushTicks();
+      assert.deepEqual(states(), expected);
+      await connection.close();
+    });
+  }
+
   it("keeps a real DSH turn open when the command RPC rejects after acknowledgment", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const bridge = new FakeBridge();
@@ -3575,8 +3630,11 @@ describe("dsh provider model catalog and fallback", () => {
       model: "chat",
       name: "Chat",
       providerName: "Account",
+      reasoningEfforts: [{ id: "off", name: "Off" }, { id: "high", name: "High" }],
+      defaultEffort: "high",
     }];
     bridge.initialized.catalog.defaultModel = { provider: "account", model: "chat" };
+    bridge.initialized.catalog.defaultModelFallback = true;
     const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
     const connection = await provider.connect({ versions: [1], capabilities: [] });
     const events: ProviderEvent[] = [];
@@ -3587,6 +3645,10 @@ describe("dsh provider model catalog and fallback", () => {
     assert.ok(catalog?.type === "catalog");
     assert.deepEqual(catalog.catalog.models.map((model) => model.id), ["account/chat"]);
     assert.equal(catalog.catalog.defaultModel, "account/chat");
+    const model = catalog.catalog.models[0]!;
+    assert.match(model.description!, /configured default is unavailable/);
+    assert.equal(model.defaultThinkingOptionId, "high");
+    assert.deepEqual(model.thinkingOptions?.map(option => option.isDefault), [false, true]);
     await connection.close();
   });
 
@@ -3672,34 +3734,43 @@ describe("dsh provider model catalog and fallback", () => {
     await connection.close();
   });
 
-  it("keeps the advertised default model's configured reasoning effort", async () => {
-    const bridge = new FakeBridge();
-    bridge.initialized.catalog.models = [{
-      id: "account/small",
-      provider: "account",
-      model: "small",
-      name: "Small",
-      providerName: "Account",
-      reasoningEfforts: [{ id: "high", name: "High" }],
-    }];
-    bridge.initialized.catalog.defaultModel = { provider: "account", model: "small", reasoningEffort: "high" };
-    const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
-    const connection = await provider.connect({ versions: [1], capabilities: [] });
-    connection.onEvent(() => {});
-    await connection.send({
-      type: "session.open",
-      requestId: "open-default-effort",
-      sessionId: "paseo-1",
-      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
-      history: "skip",
+  for (const model of [undefined, "account/small"]) {
+    it(`keeps the profile effort when Paseo ${model ? "fills" : "omits"} the default ID`, async () => {
+      const bridge = new FakeBridge();
+      bridge.initialized.catalog.models = [{
+        id: "account/small",
+        provider: "account",
+        model: "small",
+        name: "Small",
+        providerName: "Account",
+        reasoningEfforts: [{ id: "high", name: "High" }],
+      }];
+      bridge.initialized.catalog.defaultModel = { provider: "account", model: "small", reasoningEffort: "high" };
+      const provider = createDshProvider({ createBridge: async () => bridge, detectDshVersion: noVersionWarning });
+      const connection = await provider.connect({ versions: [1], capabilities: ["session.configure"] });
+      connection.onEvent(() => {});
+      await connection.send({
+        type: "session.open",
+        requestId: "open-default-effort",
+        sessionId: "paseo-1",
+        config: { model, cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await tick();
+      assert.deepEqual(
+        (bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown }).model,
+        { provider: "account", model: "small", reasoningEffort: "high" },
+      );
+      await connection.send({
+        type: "session.configure", requestId: "clear-effort", sessionId: "paseo-1",
+        changes: { thinkingOption: null },
+      });
+      await tick();
+      const configured = bridge.calls.find(call => call.method === "session.configure");
+      assert.deepEqual((configured?.params as { model?: unknown }).model, { provider: "account", model: "small" });
+      await connection.close();
     });
-    await tick();
-    assert.deepEqual(
-      (bridge.calls.find((call) => call.method === "session.open")?.params as { model?: unknown }).model,
-      { provider: "account", model: "small", reasoningEffort: "high" },
-    );
-    await connection.close();
-  });
+  }
 
   it("preserves an unlisted resumed model when changing only its reasoning effort", async () => {
     const bridge = new FakeBridge();

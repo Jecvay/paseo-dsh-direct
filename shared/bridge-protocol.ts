@@ -85,9 +85,11 @@ export interface BridgeCatalog {
       name: string;
       description?: string;
     }>;
+    defaultEffort?: string;
   }>;
   presets: Array<{ id: string; name?: string; description?: string }>;
   defaultModel?: ModelSelection;
+  defaultModelFallback?: boolean;
   defaultPreset?: string;
   permissionPresets?: Array<{ id: string; name: string; description?: string }>;
   defaultPermissionPreset?: string;

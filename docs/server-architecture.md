@@ -139,7 +139,7 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 
 ## Paseo 呈现契约
 
-- 模型和 preset 目录通过 Paseo `catalog` 提供；模型只列出当前 profile 的 DSH `llm.listModels()` 实际返回的项，不补入未配置的默认模型。默认模型同样从可用目录中选择：配置的默认仍在目录中时保留它，否则优先同 provider 的第一个可用模型，再否则取目录第一个模型；新会话不发送目录外的模型，恢复会话沿用 DSH 记录的原生模型。已提交的选择通过 `session.config` 回传。
+- 模型和 preset 目录通过 Paseo `catalog` 提供；模型只列出当前 profile 的 DSH `llm.listModels()` 实际返回的项，不补入未配置的默认模型。默认模型同样从可用目录中选择：配置的默认仍在目录中时保留它，否则优先同 provider 的第一个可用模型，再否则取目录第一个模型；新会话不发送目录外的模型，恢复会话沿用 DSH 记录的原生模型。模型目录优先展示该模型在 profile 中配置的默认推理档位，其次使用模型自身的默认档位。已提交的选择通过 `session.config` 回传。
 - 用户消息与 `session.prompt_result` 回填同一个 `clientMessageId`，以合并客户端乐观输入。
 - 工作中补充的输入（`session.steer`）也回填 `clientMessageId`：宿主先记录一条已提交消息，桥接在自己分配的消息 UUID 对应的原生 `user/message` 提交时于通知信封附上该 ID，两者合并为一条并保留原生 `messageId`，不产生第二条气泡。
 - 桥接在 `agent.steer` 之前登记该关联，因此原生事件早于 RPC 回执也能命中。排队后被 DSH 丢弃的输入不产生原生消息，其关联在 DSH 的 `agent/inbox/discarded` 通知或会话关闭时清除。关联只随桥接存活、不写入 DSH 会话；历史回放只含原生 ID，因此从历史重建的时间线每条输入仍只有一行。
@@ -150,7 +150,7 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 - 计划模式以设置开关呈现（会话存在 `/plan` 命令时）：开关执行 DSH `/plan` 或 `/plan off`，开关状态跟随 `plan/mode` 事件，包括计划被批准后 DSH 自行退出。`exit_plan_mode` 的 `plan` 参数投影为原生 Markdown 计划工具卡，实时与历史回放使用同一映射。单个、非多选、正文非空且有两个不同有效选项的 `plan-review` 问题使用原生计划审批，正文通过 `input.plan`、`metadata.planText` 和计划 detail 传递，批准标签由 `intent.approve` 指定。Approve 与 Keep planning 分别回复 DSH 原批准选项与另一选项；明确中断、普通拒绝和未知动作取消问题。桥接使用 DSH 原生问答取消错误格式，使计划工具结束当前回合，不将取消当成工具故障再次调用模型。其他问题组保留普通问答 UI；原生计划卡不另加文字反馈输入框。
 - 会话任务清单由 DSH 持久事件 `todo/write` 映射为 Paseo 原生 `todo` 时间线条目，同时覆盖标准工具调用与 PTC `run_code` 子调用。外层 `id` 为 `todo:<seq>`，内层条目以去首尾空白后的 `content` 作为 `id` 与 `text`，保留 `pending`、`in_progress`、`completed` 三态与并发进行中项。
   - 连续顺序、内容与状态完全相同的快照跳过重发，非法快照静默忽略并保留上一份清单；`turn/start` 与 `turn/end` 不主动清空，仅在模型显式写入 `todos: []` 时发出空清单。子代理会话的 `todo/write` 仅投影到子会话自身时间线，不改写根会话任务计数；Agent Teams 共享任务板（`team/task` 与 `team_task_*` 工具）保持独立工具卡，不混入单会话 `todo` 流。
-  - 精确名称为 `todo_write` 的运行中与成功调用不发出冗余工具卡。尚无非空工具名的流式 `tool-call-delta` 与无名工具块暂缓发卡，直至确定名称；尝试放弃或新尝试开始时清空未结算缓冲与未定稿流式继承。顶层 `todo_write` 报错时以含结果 `seq` 的展示 ID 发出失败工具卡并保留 `{ raw }` 包装（PTC 子调用错误沿用 `run_code` 展示），同时按已结算结果序号与当前调用结果序号校验压缩裁剪器追加的 `surfaceOp.op === "replace"` 替换结果。
+  - 精确名称为 `todo_write` 的运行中与成功调用不发出冗余工具卡。尚无非空工具名的流式 `tool-call-delta` 与无名工具块暂缓发卡，直至确定名称；尝试放弃或新尝试开始时清空未结算缓冲与未定稿流式继承。顶层 `todo_write` 报错时以含结果 `seq` 的展示 ID 发出失败工具卡并保留 `{ raw }` 包装（PTC 子调用错误沿用 `run_code` 展示）。压缩器对旧工具结果的单条替换只改变模型上下文，时间线保留原工具输出。
 - Agent Teams 以会话设置开关呈现（仅当桥接初始化声明 `capabilities.teamMode`，即 profile 挂载 `agentTeams` 服务时）：会话空闲时开关写入 `session.configure` 的 `teamMode`，桥接调用 `agentTeams.setEnabled` 写入原生 `team/mode` 事件，并随 `team/mode` 事件同步当前值。新会话的 `session.open` 携带 `teamMode`：显式设置优先，未设置时使用设置页 `agentTeamsDefault`（未设置则沿用 profile 的 `agent-team` 默认值）；恢复会话不转发存储值，直接读取原生会话的持久选择。profile 缺少 `agentTeams` 时能力为假、不显示会话开关，新建会话时 Provider 不下发 `teamMode`；直接发给桥接的 `teamMode` 配置请求由桥接拒绝。
 - 流式增量只携带本次新增文本与独立 item id，正文分片共用块级 `messageId`，由宿主的相邻合并拼接成同一条消息，避免重复传输累计全文。宿主把同一 id 的文本视为累计快照并按前缀切差额，非累计分片复用同一 id 会丢失重复缩进或相同前缀分片。定稿消息只补发流式尚未覆盖的尾部，并与流式分片共用 `messageId`。
   - `server/stream-coalescer.ts` 按会话桶做前沿直发 + 120 ms 窗口合并，根会话与子会话共用：`assistant_message` 按同 `messageId` 拼接、`reasoning` 按同块前缀拼接、`tool_call` 按 `callId` 只留最新状态，并把参数 JSON 解析延迟到 flush 时（`TimelineProjector.materializeToolCall`）。

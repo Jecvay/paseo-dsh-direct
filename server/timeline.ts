@@ -11,6 +11,7 @@ import {
   type GoalCard,
 } from "../shared/timeline-cards.js";
 import { attachmentLabel } from "./prompt-content.js";
+import { isPrunedToolResult } from "./tool-result.js";
 import { classifyTurnEnd } from "./turn-end.js";
 import { arrayValue, numberValue, objectValue, stringValue } from "./values.js";
 
@@ -43,8 +44,6 @@ export class TimelineProjector {
   private readonly streamedTools = new Set<string>();
   private readonly abandonedStreamedTools = new Set<string>();
   private readonly emittedTools = new Set<string>();
-  private readonly toolResultSeqs = new Map<string, number>();
-  private readonly settledTodoResults = new Map<number, string>();
   private readonly attachedSubagentChildren = new Map<string, string>();
   private readonly settledAttempts = new Map<string, number>();
   private readonly settlementOrdinals = new Map<number, number>();
@@ -386,7 +385,6 @@ export class TimelineProjector {
     const existing = this.runningTool(callId);
     this.unnamedToolArgs.delete(callId);
     this.abandonedStreamedTools.delete(callId);
-    this.toolResultSeqs.delete(callId);
     const suppressed = isSuppressedTodoTool(name);
     // A reused callId can overwrite a card Paseo already shows. If this call is
     // suppressed, settle that visible card so it does not spin forever.
@@ -674,6 +672,7 @@ export class TimelineProjector {
   }
 
   private projectToolResult(event: DshSessionEvent, timestamp?: string): SessionEvent[] {
+    if (isPrunedToolResult(event)) return [];
     const message = objectValue(event.data.message) ?? event.data;
     // DSH tool messages carry the call id next to the content (`toolCallId`,
     // `source.callId`) with plain text blocks inside; a `tool-result` content
@@ -692,35 +691,8 @@ export class TimelineProjector {
       stringValue(block?.toolCallId) ??
       stringValue(block?.tool_call_id);
     if (!callId) return [];
-    // Compaction's tool-result pruner appends a replacement `tool/result`
-    // carrying the original `callId` and `surfaceOp.startSeq..endSeq` in a later
-    // turn; ignore it when it replaces a `todo_write` result we already settled,
-    // or when it targets an older non-todo result whose `callId` was later
-    // reused by a settled call (preventing a pruned error from inheriting the
-    // newer `todo_write` call's name and input).
-    if (this.isPrunedTodoResult(callId, event.surfaceOp)) {
-      this.settledTodoResults.set(event.seq, callId);
-      return [];
-    }
-    const replacementRange = replacementSurfaceRange(event.surfaceOp);
-    if (replacementRange !== undefined) {
-      const current = this.tools.get(callId);
-      const currentResultSeq = this.toolResultSeqs.get(callId);
-      if (
-        current &&
-        current.status !== "running" &&
-        currentResultSeq !== undefined &&
-        (currentResultSeq < replacementRange.startSeq || currentResultSeq > replacementRange.endSeq)
-      ) {
-        return [];
-      }
-    }
     const unnamedArgs = this.unnamedToolArgs.get(callId);
-    const matchedCall =
-      unnamedArgs !== undefined
-        ? undefined
-        : this.runningTool(callId) ??
-          (replacementRange !== undefined ? this.tools.get(callId) : undefined);
+    const matchedCall = unnamedArgs !== undefined ? undefined : this.runningTool(callId);
     this.unnamedToolArgs.delete(callId);
     this.streamedTools.delete(callId);
     this.abandonedStreamedTools.delete(callId);
@@ -751,9 +723,7 @@ export class TimelineProjector {
       ? { ...existing, detail, status: "failed", error: output || "Tool failed" }
       : { ...existing, detail, status: "completed", error: null };
     this.tools.set(callId, item);
-    this.toolResultSeqs.set(callId, event.seq);
     if (isSuppressedTodoTool(item.name)) {
-      this.settledTodoResults.set(event.seq, callId);
       if (!isError) return [];
       // Paseo keys visible tool cards by `(turnId, callId)` and strips outer
       // `item.id`. Give this one-shot failed `todo_write` card a seq-scoped
@@ -771,29 +741,6 @@ export class TimelineProjector {
     this.emittedTools.add(callId);
     return [timeline(this.paseoSessionId, item, timestamp)];
   }
-
-  private isPrunedTodoResult(
-    callId: string,
-    surfaceOp: DshSessionEvent["surfaceOp"],
-  ): boolean {
-    const range = replacementSurfaceRange(surfaceOp);
-    if (range === undefined) return false;
-    for (const [seq, settledCallId] of this.settledTodoResults) {
-      if (settledCallId === callId && seq >= range.startSeq && seq <= range.endSeq) {
-        return true;
-      }
-    }
-    return false;
-  }
-}
-
-function replacementSurfaceRange(
-  surfaceOp: DshSessionEvent["surfaceOp"],
-): { startSeq: number; endSeq: number } | undefined {
-  if (typeof surfaceOp !== "object" || surfaceOp === null || surfaceOp.op !== "replace") {
-    return undefined;
-  }
-  return { startSeq: surfaceOp.startSeq, endSeq: surfaceOp.endSeq };
 }
 
 function nonEmptyName(value: unknown): string | undefined {

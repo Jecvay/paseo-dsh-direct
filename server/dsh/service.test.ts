@@ -216,6 +216,7 @@ test("catalog omits an unadvertised default model and opens new sessions on an a
     "deepseek-account/deepseek-v4.1-flash",
   ]);
   assert.deepEqual(result.catalog.defaultModel, { provider: "deepseek-account", model: "deepseek-v4-pro" });
+  assert.equal(result.catalog.defaultModelFallback, true);
   const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "account-default" });
   assert.deepEqual(opened.model, { provider: "deepseek-account", model: "deepseek-v4-pro" });
   await f.bridge.shutdown();
@@ -231,6 +232,7 @@ test("catalog keeps an advertised configured default and its reasoning effort", 
   });
   const result = await f.bridge.handle("bridge.initialize");
   assert.deepEqual(result.catalog.defaultModel, { provider: "account", model: "small", reasoningEffort: "high" });
+  assert.equal(result.catalog.defaultModelFallback, undefined);
   const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "configured-default" });
   assert.deepEqual(opened.model, { provider: "account", model: "small", reasoningEffort: "high" });
   await f.bridge.shutdown();
@@ -248,6 +250,7 @@ test("catalog prefers another model from the configured provider and drops its o
   });
   const result = await f.bridge.handle("bridge.initialize");
   assert.deepEqual(result.catalog.defaultModel, { provider: "kimi-platform", model: "kimi-k2-6" });
+  assert.equal(result.catalog.defaultModelFallback, true);
   const opened = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "same-provider-fallback" });
   assert.deepEqual(opened.model, { provider: "kimi-platform", model: "kimi-k2-6" });
   await f.bridge.shutdown();
@@ -264,10 +267,32 @@ test("empty advertised catalog has no default and rejects a new session", async 
   const result = await f.bridge.handle("bridge.initialize");
   assert.deepEqual(result.catalog.models, []);
   assert.equal(result.catalog.defaultModel, undefined);
+  assert.equal(result.catalog.defaultModelFallback, undefined);
   await assert.rejects(
     f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "no-model" }),
     /no available model/,
   );
+  await f.bridge.shutdown();
+});
+
+test("catalog forwards reasoning efforts and each model's default effort", async () => {
+  const efforts = [
+    { id: "off", name: "Off" },
+    { id: "high", name: "High" },
+  ];
+  const f = fixture({
+    llm: {
+      listProviders: () => [{ id: "account" }],
+      listModels: async () => [{ id: "chat" }],
+      resolveModelInfo: async () => ({ reasoning: { efforts, defaultEffort: "high" } }),
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: "account", model: "chat" }) },
+  });
+  const result = await f.bridge.handle("bridge.initialize");
+  assert.deepEqual(result.catalog.models[0]?.reasoningEfforts, efforts);
+  assert.equal(result.catalog.models[0]?.defaultEffort, "high");
+  assert.deepEqual(result.catalog.defaultModel, { provider: "account", model: "chat" });
+  assert.equal(result.catalog.defaultModelFallback, undefined);
   await f.bridge.shutdown();
 });
 
@@ -1401,7 +1426,10 @@ test("session.read materializes tool-result images onto historical events", asyn
       listSessions: async () => [],
       readSession: async (sessionId) => ({
         session: { id: sessionId, createdAt: 1, cwd: "/tmp" },
-        events: [historicalEvent],
+        events: [
+          historicalEvent,
+          { ...historicalEvent, seq: 14, surfaceOp: { op: "replace", startSeq: 12, endSeq: 12 } },
+        ],
         inheritedEventCount: 0,
       }),
       observeSession: async () => ({
@@ -1412,7 +1440,8 @@ test("session.read materializes tool-result images onto historical events", asyn
   });
 
   const snapshot = await f.bridge.handle("session.read", { sessionId: "resumed-1" });
-  assert.equal(snapshot.events.length, 1);
+  assert.equal(snapshot.events.length, 2);
+  assert.equal(snapshot.events[1]?.images, undefined);
   assert.equal(snapshot.events[0]?.images?.length, 1);
   assert.equal(snapshot.events[0]?.images?.[0]?.status, "ready");
   if (snapshot.events[0]?.images?.[0]?.status === "ready") {

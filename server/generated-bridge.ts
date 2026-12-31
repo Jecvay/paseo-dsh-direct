@@ -41,6 +41,11 @@ import { randomUUID as randomUUID2 } from "node:crypto";
 import { readFile as readFile2 } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 
+// server/tool-result.ts
+function isPrunedToolResult({ seq, surfaceOp }) {
+  return surfaceOp != null && surfaceOp !== "append" && surfaceOp.op === "replace" && surfaceOp.startSeq === surfaceOp.endSeq && surfaceOp.startSeq < seq;
+}
+
 // server/dsh/subagent-settings.ts
 import { createHash } from "node:crypto";
 var NAMESPACE = "subagent-model-selection-settings";
@@ -1226,9 +1231,9 @@ var BridgeService = class {
     for (const provider of llm.listProviders()) {
       try {
         for (const model of await llm.listModels(provider.id)) {
-          let reasoningEfforts;
+          let reasoning;
           try {
-            reasoningEfforts = (await llm.resolveModelInfo?.(provider.id, model.id))?.reasoning?.efforts;
+            reasoning = (await llm.resolveModelInfo?.(provider.id, model.id))?.reasoning;
           } catch {
           }
           models.push({
@@ -1237,7 +1242,8 @@ var BridgeService = class {
             model: model.id,
             name: model.name ?? model.id,
             providerName: provider.name ?? provider.id,
-            reasoningEfforts
+            reasoningEfforts: reasoning?.efforts,
+            ...reasoning?.defaultEffort !== void 0 ? { defaultEffort: reasoning.defaultEffort } : {}
           });
         }
       } catch {
@@ -1245,6 +1251,7 @@ var BridgeService = class {
     }
     const presetsList = await presets.list();
     const defaultModel = resolveDefaultModel(models, configuredDefault);
+    const defaultModelFallback = configuredDefault !== void 0 && defaultModel !== void 0 && (defaultModel.provider !== configuredDefault.provider || defaultModel.model !== configuredDefault.model);
     const result = {
       models,
       presets: presetsList.filter((preset) => !preset.broken).map((preset) => ({
@@ -1253,6 +1260,7 @@ var BridgeService = class {
         description: preset.description
       })),
       defaultModel,
+      ...defaultModelFallback ? { defaultModelFallback: true } : {},
       defaultPreset: presets.defaultId,
       ...permission && this.ctx.get("commands") ? {
         permissionPresets: permission.names.map((id) => {
@@ -1988,6 +1996,7 @@ function toolResultText(event) {
   }).filter(Boolean).join("\\n");
 }
 function imageMessageOf(event) {
+  if (isPrunedToolResult(event)) return void 0;
   const data = event.data;
   if (!data || typeof data !== "object" || Array.isArray(data)) return void 0;
   const message = data.message;

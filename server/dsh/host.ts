@@ -218,6 +218,7 @@ export interface HostServices {
       inputModalities?: readonly string[];
       reasoning?: {
         efforts?: Array<{ id: string; name: string; description?: string }>;
+        defaultEffort?: string;
       };
     }>;
   };

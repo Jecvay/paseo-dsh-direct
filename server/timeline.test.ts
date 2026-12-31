@@ -1322,7 +1322,7 @@ describe("TimelineProjector todo projection", () => {
     seq: number,
     callId: string,
     text: string,
-    options: { isError?: boolean; surfaceOp?: { op: "replace"; startSeq: number; endSeq: number }; time?: number } = {},
+    options: { isError?: boolean; surfaceOp?: DshSessionEvent["surfaceOp"]; time?: number } = {},
   ) => ({
     type: "tool/result" as const,
     seq,
@@ -1841,57 +1841,61 @@ describe("TimelineProjector todo projection", () => {
     );
   });
 
-  it("ignores compaction pruner replacement tool/result for settled todo_write calls", () => {
+  it("preserves the original tool cards and todo snapshots when replaying pruned history", () => {
+    const history = [
+      toolCall(1, "ok", "bash", '{"command":"pwd"}'),
+      toolResult(2, "ok", "/repo"),
+      toolCall(3, "bad", "read", '{"file_path":"missing.ts"}'),
+      toolResult(4, "bad", "ENOENT", { isError: true }),
+      toolCall(5, "todos", "todo_write", '{"todos":[]}'),
+      toolResult(6, "todos", "Updated"),
+      todoWrite(7, { todos: [{ content: "A", status: "in_progress" }] }),
+      toolCall(8, "todos", "todo_write", '{"todos":[{"content":"A","status":"invalid"}]}'),
+      toolResult(9, "todos", "invalid status", { isError: true }),
+    ];
     const projector = new TimelineProjector("paseo-session");
-    // Succeeded todo_write followed by replacement result stays hidden.
-    projector.projectEvent(toolCall(1, "ok-todo", "todo_write", '{"todos":[]}'));
-    assert.deepEqual(projector.projectEvent(toolResult(2, "ok-todo", "Updated")), []);
-    assert.deepEqual(
-      projector.projectEvent(
-        toolResult(10, "ok-todo", "[pruned]", { surfaceOp: { op: "replace", startSeq: 2, endSeq: 2 } }),
-      ),
-      [],
-    );
+    for (const event of history) projector.projectEvent(event);
+    for (const [index, callId] of ["ok", "bad", "todos", "todos"].entries()) {
+      const seq = [2, 4, 6, 9][index]!;
+      const before = projector.latestToolCall(callId);
+      const replacement = toolResult(10 + index, callId, "[pruned]", {
+        isError: seq === 4 || seq === 9,
+        surfaceOp: { op: "replace", startSeq: seq, endSeq: seq },
+      });
+      assert.deepEqual(projector.projectEvent(replacement), []);
+      assert.deepEqual(projector.latestToolCall(callId), before);
+    }
+  });
 
-    // Failed todo_write emits once; later pruned replacement result does not duplicate it,
-    // even if a subsequent bash call reused the same callId.
-    projector.projectEvent(
-      toolCall(3, "bad-todo", "todo_write", '{"todos":[{"content":"a","status":"pending"},{"content":"a","status":"pending"}]}'),
-    );
-    const firstFailure = projector.projectEvent(
-      toolResult(4, "bad-todo", "duplicate content", { isError: true }),
-    );
-    assert.equal(firstFailure.length, 1);
-    assert.equal(projector.projectEvent(toolCall(5, "bad-todo", "bash", '{"command":"pwd"}')).length, 1);
-    assert.equal(projector.projectEvent(toolResult(6, "bad-todo", "/repo")).length, 1);
-    assert.deepEqual(
-      projector.projectEvent(
-        toolResult(11, "bad-todo", "[pruned error]", {
-          isError: true,
-          surfaceOp: { op: "replace", startSeq: 4, endSeq: 4 },
-        }),
-      ),
-      [],
-    );
+  it("does not settle a new tool when a pruned result reuses its call ID", () => {
+    const projector = new TimelineProjector("paseo-session");
+    projector.projectEvent(toolCall(1, "same", "todo_write", '{"todos":[]}'));
+    projector.projectEvent(toolResult(2, "same", "Updated"));
+    projector.projectEvent(toolCall(3, "same", "bash", '{"command":"pwd"}'));
+    const running = projector.latestToolCall("same");
+    assert.ok(running);
+    const replacement = toolResult(4, "same", "[pruned]", {
+      surfaceOp: { op: "replace", startSeq: 2, endSeq: 2 },
+    });
+    assert.deepEqual(projector.projectEvent(replacement), []);
+    assert.deepEqual(projector.latestToolCall("same"), running);
+    assert.equal(projector.projectEvent(toolResult(5, "same", "/repo")).length, 1);
+  });
 
-    // Reverse reuse: failed MCP tool -> succeeded todo_write on same callId -> pruner replaces old MCP result.
-    // Must not fabricate a failed todo_write card from the older MCP error.
-    assert.equal(projector.projectEvent(toolCall(12, "repeat", "mcp__srv__run", '{"q":"x"}')).length, 1);
-    assert.equal(
-      projector.projectEvent(toolResult(13, "repeat", "Error: MCP_TOOL_ERROR", { isError: true })).length,
-      1,
-    );
-    assert.deepEqual(projector.projectEvent(toolCall(14, "repeat", "todo_write", '{"todos":[]}')), []);
-    assert.deepEqual(projector.projectEvent(toolResult(15, "repeat", "Updated")), []);
-    assert.deepEqual(
-      projector.projectEvent(
-        toolResult(16, "repeat", "Error: MCP_TOOL_ERROR [pruned]", {
-          isError: true,
-          surfaceOp: { op: "replace", startSeq: 13, endSeq: 13 },
-        }),
-      ),
-      [],
-    );
+  it("ignores pruning after skipped history without suppressing the first live todo", () => {
+    const projector = new TimelineProjector("paseo-session");
+    const snapshot = { todos: [{ content: "Prior", status: "pending" }] };
+    projector.seed([
+      toolCall(1, "historic", "todo_write", JSON.stringify(snapshot)),
+      todoWrite(2, snapshot),
+      toolResult(3, "historic", "Updated"),
+    ]);
+    const replacement = toolResult(5, "historic", "[pruned]", {
+      surfaceOp: { op: "replace", startSeq: 3, endSeq: 3 },
+    });
+    assert.deepEqual(projector.projectEvent(replacement), []);
+    assert.equal(projector.latestToolCall("historic"), undefined);
+    assert.equal(projector.projectEvent(todoWrite(6, snapshot)).length, 1);
   });
 
   it("projects todo/write from PTC run_code without affecting run_code tool cards", () => {

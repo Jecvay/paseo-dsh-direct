@@ -1383,19 +1383,23 @@ async function interruptSession(
   state: DispatchState,
 ): Promise<void> {
   const session = requireSession(state.sessions, input.sessionId);
+  const dispatch = session.dispatch;
+  const turnId = session.activeTurnId;
+  const stillTarget = () =>
+    (dispatch !== null && session.dispatch === dispatch) ||
+    (turnId !== null && session.activeTurnId === turnId);
   session.cancelRequested = true;
   try {
     await session.bridge.request("session.cancel", { sessionId: session.nativeId });
   } catch (error) {
-    session.cancelRequested = false;
+    if (stillTarget()) session.cancelRequested = false;
     throw error;
   }
-  if (isSyntheticCommandTurn(session)) {
+  if (dispatch && session.dispatch === dispatch && isSyntheticCommandTurn(session)) {
     // Paseo waits only briefly after acknowledging an interrupt; settle the
     // command turn now instead of waiting for the aborted command RPC to reject.
-    const dispatch = session.dispatch;
     finishCommandTurn(session, { state: "canceled" }, state.emit);
-    if (dispatch) releaseDispatch(session, dispatch);
+    releaseDispatch(session, dispatch);
   }
   state.emit({ type: "request.completed", requestId: input.requestId });
 }
@@ -1439,7 +1443,7 @@ async function configureSession(
             model: current.model,
             ...(next.thinkingOption ? { reasoningEffort: next.thinkingOption } : {}),
           }
-        : selectModel(source, next.model, next.thinkingOption);
+        : selectModel(source, next.model, input.changes.thinkingOption === null ? null : next.thinkingOption);
   }
   const preset = input.changes.mode === null
     ? source.defaultPreset
@@ -2248,30 +2252,35 @@ function catalog(source: BridgeCatalog): ProviderCatalog {
 function buildCatalog(source: BridgeCatalog): ProviderCatalog {
   const nameCounts = new Map<string, number>();
   for (const model of source.models) nameCounts.set(model.name, (nameCounts.get(model.name) ?? 0) + 1);
+  const defaultModel = findModel(source, source.defaultModel);
   return {
-    models: source.models.map((model) => ({
-      id: model.id,
-      // The provider goes in the description; the label names it only to tell same-named models apart.
-      label: nameCounts.get(model.name)! > 1 ? `${model.name} (${model.providerName})` : model.name,
-      description: model.providerName,
-      metadata: { provider: model.provider, model: model.model },
-      thinkingOptions: model.reasoningEfforts?.map((effort) => ({
-        id: effort.id,
-        label: effort.name,
-        description: effort.description,
-        isDefault: effort.id === source.defaultModel?.reasoningEffort,
-      })),
-      defaultThinkingOptionId:
-        model.provider === source.defaultModel?.provider && model.model === source.defaultModel.model
-          ? source.defaultModel.reasoningEffort
-          : undefined,
-    })),
+    models: source.models.map((model) => {
+      const configured = model === defaultModel ? source.defaultModel?.reasoningEffort : undefined;
+      const defaultThinkingOptionId = [configured, model.defaultEffort].find(
+        (id) => id && model.reasoningEfforts?.some((option) => option.id === id),
+      );
+      return {
+        id: model.id,
+        label: nameCounts.get(model.name)! > 1 ? `${model.name} (${model.providerName})` : model.name,
+        description: model === defaultModel && source.defaultModelFallback
+          ? `${model.providerName} · Selected because the configured default is unavailable`
+          : model.providerName,
+        metadata: { provider: model.provider, model: model.model },
+        thinkingOptions: model.reasoningEfforts?.map((effort) => ({
+          id: effort.id,
+          label: effort.name,
+          description: effort.description,
+          isDefault: effort.id === defaultThinkingOptionId,
+        })),
+        defaultThinkingOptionId,
+      };
+    }),
     modes: source.presets.map((preset) => ({
       id: preset.id,
       label: preset.name ?? preset.id,
       description: preset.description,
     })),
-    defaultModel: findModel(source, source.defaultModel)?.id,
+    defaultModel: defaultModel?.id,
     defaultMode: source.defaultPreset,
   };
 }
@@ -2393,26 +2402,21 @@ function openPermissionPreset(
 function selectModel(
   source: BridgeCatalog,
   modelId?: string,
-  reasoningEffort?: string,
+  reasoningEffort?: string | null,
 ): ModelSelection | undefined {
   const requested = source.models.find((candidate) => candidate.id === modelId);
   const advertisedDefault = findModel(source, source.defaultModel);
   const chosen = requested ?? advertisedDefault ?? source.models[0];
   if (!chosen) return undefined;
-  const supportedEffort =
-    reasoningEffort &&
-    chosen.reasoningEfforts?.some((option) => option.id === reasoningEffort)
-      ? reasoningEffort
-      : undefined;
-  const configuredDefaultEffort =
-    advertisedDefault && chosen === advertisedDefault
-      ? source.defaultModel?.reasoningEffort
-      : undefined;
-  const effort = requested
-    ? reasoningEffort
-    : supportedEffort
-      ? reasoningEffort
-      : configuredDefaultEffort;
+  // Paseo can fill the default model ID without specifying an effort.
+  // A null configure change explicitly restores the adapter's own default.
+  let effort = reasoningEffort;
+  if (!requested && !chosen.reasoningEfforts?.some((option) => option.id === effort)) {
+    effort = undefined;
+  }
+  if (reasoningEffort !== null && !effort && chosen === advertisedDefault) {
+    effort = source.defaultModel?.reasoningEffort;
+  }
   return {
     provider: chosen.provider,
     model: chosen.model,
