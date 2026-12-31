@@ -54,6 +54,10 @@ class FakeBridge implements DshBridge {
   promptGate?: Promise<void>;
   /** When set, `session.command` waits on it after `command/run` and before `command/done` and the result. */
   commandGate?: Promise<void>;
+  /** When set, `session.cancel` waits on it before returning or failing. */
+  cancelGate?: Promise<void>;
+  /** Rejects `session.cancel` after its gate. */
+  cancelFailure?: Error;
   /** Rejects `session.command` after the gate; by default no `command/done` event is emitted. */
   commandFailure?: Error;
   /** Whether a resolved `session.command` emits `command/done` before its result; rejections emit none. */
@@ -93,6 +97,11 @@ class FakeBridge implements DshBridge {
     if (this.terminalError) throw this.terminalError;
     if (this.failures.has(method)) throw new Error(`${method} failed`);
     if (method === "session.can_stop_runtime") return { canStop: this.canStop } as BridgeMethods[Name]["result"];
+    if (method === "session.cancel") {
+      if (this.cancelGate) await this.cancelGate;
+      if (this.cancelFailure) throw this.cancelFailure;
+      return {} as BridgeMethods[Name]["result"];
+    }
     if (method === "session.open" && this.openGate) await this.openGate;
     if (method === "session.close") {
       this.closeEntered?.();
@@ -327,6 +336,13 @@ describe("dsh provider", () => {
       type: "turn",
       turnId: "dsh-command-client-long",
     });
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => `${event.turnId}:${event.state}`),
+      ["dsh-command-client-long:started"],
+    );
+    // Maintenance keeps the public agent status idle; that alone must not end the turn.
+    bridge.notify("session.status", { sessionId: "native-new", status: "idle" });
+    await flushTicks();
     assert.deepEqual(
       events.filter((event) => event.type === "session.turn").map((event) => `${event.turnId}:${event.state}`),
       ["dsh-command-client-long:started"],
@@ -821,6 +837,93 @@ describe("dsh provider", () => {
     assert.deepEqual(
       events.filter((event) => event.type === "session.turn").map((event) => event.state),
       ["started", "completed"],
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  it("acknowledges a pending command while a cancel request is in flight and later fails", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const commandGate = deferred<void>();
+    const cancelGate = deferred<void>();
+    bridge.commandGate = commandGate.promise;
+    bridge.cancelGate = cancelGate.promise;
+    bridge.cancelFailure = new Error("cancel failed");
+    const { connection, events } = await openSession(bridge);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-cancel-race", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    await connection.send({ type: "session.interrupt", requestId: "int-race", sessionId: "paseo-1" });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    assert.ok(events.some((event) =>
+      event.type === "session.prompt_result" && event.clientMessageId === "client-cancel-race" &&
+      event.result.type === "turn"));
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+
+    cancelGate.resolve();
+    await flushTicks();
+    assert.ok(events.some((event) => event.type === "request.failed" && event.requestId === "int-race"));
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+    commandGate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started", "completed"],
+    );
+    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+    await connection.close();
+  });
+
+  it("keeps a real DSH turn open when the command RPC rejects after acknowledgment", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = new FakeBridge();
+    const gate = deferred<void>();
+    bridge.commandGate = gate.promise;
+    bridge.commandFailure = new Error("command handler failed");
+    const { connection, events } = await openSession(bridge, ["prompt.message", "prompt.command", "session.metrics"]);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: { clientMessageId: "client-real-error", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+    });
+    await tick();
+    t.mock.timers.tick(2_000);
+    await flushTicks();
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "turn/start", seq: 30, time: 1_700_000_000, data: { turn: 1 } },
+      images: [],
+    });
+    gate.resolve();
+    await flushTicks(4);
+    assert.deepEqual(
+      events.filter((event) => event.type === "session.turn").map((event) => event.state),
+      ["started"],
+    );
+    bridge.notify("session.event", {
+      sessionId: "native-new",
+      event: { type: "turn/end", seq: 31, time: 1_700_000_003, data: { turn: 1, reason: { kind: "completed" } } },
+      images: [],
+    });
+    await flushTicks();
+    const turns = events.filter((event) => event.type === "session.turn");
+    assert.deepEqual(turns.map((event) => event.state), ["started", "completed"]);
+    const completed = turns[1];
+    assert.equal(
+      completed?.type === "session.turn" && completed.metrics?.find((metric) => metric.label === "Elapsed")?.value,
+      "3.0s",
     );
     assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
     await connection.close();

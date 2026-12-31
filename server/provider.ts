@@ -1167,12 +1167,14 @@ async function runCommand(
     raced === "ack" &&
     session.dispatch === dispatch &&
     !session.closed &&
-    !session.activeTurnId &&
-    !session.cancelRequested
+    !session.activeTurnId
   ) {
     dispatch.acknowledged = true;
     // A real DSH turn/start keeps its own clock; a synthetic command turn has no footer metrics.
-    acceptTurn(session, input, dispatch, dispatch.commandTurnId, emit, { measure: false });
+    acceptTurn(session, input, dispatch, dispatch.commandTurnId, emit, {
+      measure: false,
+      preserveCancel: true,
+    });
     void settled.then((outcome) => {
       settleAcknowledgedCommand(session, dispatch, outcome, emit);
     });
@@ -1250,10 +1252,16 @@ function acceptTurn(
   dispatch: Dispatch,
   turnId: string,
   emit: (event: ProviderEvent) => void,
-  options: { measure?: boolean } = {},
+  options: { measure?: boolean; preserveCancel?: boolean } = {},
 ): void {
   emitPromptResult(input, { type: "turn", turnId }, emit);
-  startTurn(session, turnId, emit, options.measure !== false);
+  startTurn(
+    session,
+    turnId,
+    emit,
+    options.measure !== false,
+    options.preserveCancel === true,
+  );
   if (dispatch.deferred) finishTurn(session, dispatch.deferred, emit);
 }
 
@@ -1283,6 +1291,8 @@ function settleAcknowledgedCommand(
   if (session.closed || session.activeTurnId !== dispatch.commandTurnId) return;
   if (outcome.kind === "error") {
     cancelCommandAfterTimeout(session, outcome.error);
+    // A real DSH turn owns its terminal; let turn/end or idle report it.
+    if (dispatch.observedTurn) return;
     finishCommandTurn(
       session,
       session.cancelRequested
@@ -2508,9 +2518,10 @@ function startTurn(
   turnId: string,
   emit: (event: ProviderEvent) => void,
   measure = true,
+  preserveCancel = false,
 ): void {
   session.activeTurnId = turnId;
-  session.cancelRequested = false;
+  if (!preserveCancel) session.cancelRequested = false;
   if (measure) beginTurnMeasurement(session, Date.now());
   emit({ type: "session.turn", sessionId: session.paseoId, turnId, state: "started" });
 }
