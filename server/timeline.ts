@@ -43,7 +43,6 @@ export class TimelineProjector {
   private readonly unnamedToolArgs = new Map<string, string>();
   private readonly streamedTools = new Set<string>();
   private readonly abandonedStreamedTools = new Set<string>();
-  private readonly emittedTools = new Set<string>();
   private readonly attachedSubagentChildren = new Map<string, string>();
   private readonly settledAttempts = new Map<string, number>();
   private readonly settlementOrdinals = new Map<number, number>();
@@ -201,9 +200,7 @@ export class TimelineProjector {
         this.unnamedToolArgs.set(callId, argumentsText);
         return [];
       }
-      if (!existing || this.streamedTools.has(callId)) {
-        this.streamedTools.add(callId);
-      }
+      if (!existing) this.streamedTools.add(callId);
       return this.upsertRunningToolCall(callId, knownName, argumentsText, argumentsText, {
         defer: options?.deferToolDetail === true,
         timestamp: toTimestamp(frame.time),
@@ -228,19 +225,22 @@ export class TimelineProjector {
     return timeline(this.paseoSessionId, item, timestamp);
   }
 
-  /** Returns the authoritative current `tool_call` event (materializing if deferred). */
+  private visibleTool(callId: string): ToolCallItem | undefined {
+    const tool = this.tools.get(callId);
+    return tool && !isSuppressedTodoTool(tool.name) ? tool : undefined;
+  }
+
+  /** Returns the authoritative current tool card, materializing deferred details. */
   latestToolCall(callId: string, timestamp?: string): SessionEvent | undefined {
-    if (!this.emittedTools.has(callId)) return undefined;
-    const materialized = this.materializeToolCall(callId, timestamp);
-    if (materialized) return materialized;
-    const existing = this.tools.get(callId);
-    return existing ? timeline(this.paseoSessionId, existing, timestamp) : undefined;
+    const existing = this.visibleTool(callId);
+    if (!existing) return undefined;
+    return this.materializeToolCall(callId, timestamp) ?? timeline(this.paseoSessionId, existing, timestamp);
   }
 
   /** Only live DSH executions can attest the definition that backed this call. */
   confirmMcpTool(callId: string, name: string, mcp: McpToolIdentity): SessionEvent | undefined {
-    const existing = this.tools.get(callId);
-    if (!existing || !this.emittedTools.has(callId) || existing.name !== name || existing.status !== "running") {
+    const existing = this.visibleTool(callId);
+    if (!existing || existing.name !== name || existing.status !== "running") {
       return undefined;
     }
     const item = { ...existing, mcp };
@@ -333,7 +333,7 @@ export class TimelineProjector {
     const events: SessionEvent[] = [];
     for (const [callId, current] of this.tools) {
       if (current.status !== "running") continue;
-      if (!this.emittedTools.has(callId)) {
+      if (isSuppressedTodoTool(current.name)) {
         this.tools.set(callId, { ...current, status: "failed", error: message });
         continue;
       }
@@ -353,7 +353,7 @@ export class TimelineProjector {
   private clearUncommittedStreamedTools(): void {
     this.unnamedToolArgs.clear();
     for (const callId of this.streamedTools) {
-      if (this.emittedTools.has(callId)) {
+      if (this.visibleTool(callId)) {
         // Keep emitted calls in `this.tools` so `settleRunningTools` still
         // marks them failed if the turn ends without overwriting `callId`.
         this.abandonedStreamedTools.add(callId);
@@ -388,7 +388,7 @@ export class TimelineProjector {
     const suppressed = isSuppressedTodoTool(name);
     // A reused callId can overwrite a card Paseo already shows. If this call is
     // suppressed, settle that visible card so it does not spin forever.
-    const visible = suppressed && this.emittedTools.has(callId) ? this.tools.get(callId) : undefined;
+    const visible = suppressed ? this.visibleTool(callId) : undefined;
     const defer = !suppressed && options.defer === true;
     const detail: ProviderToolCallDetail = suppressed
       ? { type: "unknown", input: { raw: argumentsText }, output: {} }
@@ -411,7 +411,6 @@ export class TimelineProjector {
     else this.dirtyTools.delete(callId);
     this.tools.set(callId, item);
     if (suppressed) {
-      this.emittedTools.delete(callId);
       if (visible?.status === "running") {
         const abandoned: ToolCallItem = {
           ...visible,
@@ -422,7 +421,6 @@ export class TimelineProjector {
       }
       return [];
     }
-    this.emittedTools.add(callId);
     return [timeline(this.paseoSessionId, item, options.timestamp)];
   }
 
@@ -738,7 +736,6 @@ export class TimelineProjector {
         ),
       ];
     }
-    this.emittedTools.add(callId);
     return [timeline(this.paseoSessionId, item, timestamp)];
   }
 }

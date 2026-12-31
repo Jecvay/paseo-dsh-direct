@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { createFixture, writeFixtureProfile } from "./paseo-host-fixture.js";
+import { assertSupportedPaseoVersion, createFixture, writeFixtureProfile } from "./paseo-host-fixture.js";
 
 // Run `npm run build` separately before opting in. No installation or build runs here.
 // PASEO_PLAN_REVIEW_E2E=1 PASEO_PLAN_REVIEW_SERVER=/absolute/@getpaseo/server \
@@ -49,7 +49,7 @@ test("real Paseo and DSH 0.4 plan review: approve, revise, interrupt, replay", {
   assert.ok(serverDir && path.isAbsolute(serverDir), "PASEO_PLAN_REVIEW_SERVER must name a preinstalled @getpaseo/server package directory");
   const pkg = JSON.parse(await readFile(path.join(serverDir, "package.json"), "utf8"));
   assert.equal(pkg.name, "@getpaseo/server");
-  assert.ok(["0.16.0", "0.21.2", "0.22.4", "0.23.2"].includes(pkg.version), "requires Paseo 0.16.0, 0.21.2, 0.22.4 or 0.23.2");
+  assertSupportedPaseoVersion(pkg.version);
   const resolve = createRequire(path.join(serverDir, "package.json"));
   const load = (specifier: string) => import(pathToFileURL(resolve.resolve(specifier)).href);
   const executable = process.env.PASEO_DSH_EXECUTABLE || "dsh";

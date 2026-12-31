@@ -67,6 +67,7 @@ Paseo 的以下固定版本在 `packages/server/src/server/plugins/runtime.ts` �
 | 0.16.0 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.16.0/packages/server/src/server/plugins/runtime.ts) |
 | 0.21.2 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.21.2/packages/server/src/server/plugins/runtime.ts) |
 | 0.22.4 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.22.4/packages/server/src/server/plugins/runtime.ts) |
+| 0.23.2 | [runtime.ts](https://github.com/getpaseo/paseo/blob/v0.23.2/packages/server/src/server/plugins/runtime.ts) |
 
 这些版本中，已连接的 `session.open` 事件路径没有同类外层计时器。目录发现经 Provider connect，子代理设置读写经普通插件 RPC；它们可能先触及宿主的 30 秒时限，不能用 600 秒设置承诺端到端等待。首次连接超过 30 秒时，宿主会在插件等待窗口结束前报 `Plugin provider connection timed out`，这条消息不点名 `Startup timeout`；更大的设置只对连接建立后的新桥接生效。RPC 超时不保证取消底层 task，子代理设置保存可能稍后提交，重试前应重新读取并核对当前状态。
 

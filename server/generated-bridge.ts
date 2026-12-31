@@ -1243,7 +1243,7 @@ var BridgeService = class {
             name: model.name ?? model.id,
             providerName: provider.name ?? provider.id,
             reasoningEfforts: reasoning?.efforts,
-            ...reasoning?.defaultEffort !== void 0 ? { defaultEffort: reasoning.defaultEffort } : {}
+            defaultEffort: reasoning?.defaultEffort
           });
         }
       } catch {
@@ -1274,7 +1274,7 @@ var BridgeService = class {
         defaultPermissionPreset: permission.defaultPreset
       } : {}
     };
-    this.catalogDefault = { ...defaultModel ? { model: defaultModel } : {} };
+    this.catalogDefault = { model: defaultModel };
     return result;
   }
   async handle(method, input = {}) {

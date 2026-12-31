@@ -941,48 +941,50 @@ describe("dsh provider", () => {
     });
   }
 
-  it("keeps a real DSH turn open when the command RPC rejects after acknowledgment", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const bridge = new FakeBridge();
-    const gate = deferred<void>();
-    bridge.commandGate = gate.promise;
-    bridge.commandFailure = new Error("command handler failed");
-    const { connection, events } = await openSession(bridge, ["prompt.message", "prompt.command", "session.metrics"]);
-    await connection.send({
-      type: "session.prompt",
-      sessionId: "paseo-1",
-      prompt: { clientMessageId: "client-real-error", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+  for (const delay of [1_000, 2_000]) {
+    it(`preserves a real turn when its command rejects after ${delay} ms`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const bridge = new FakeBridge();
+      const gate = deferred<void>();
+      bridge.commandGate = gate.promise;
+      bridge.commandFailure = new Error("command handler failed");
+      const { connection, events } = await openSession(bridge, ["prompt.message", "prompt.command", "session.metrics"]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "paseo-1",
+        prompt: { clientMessageId: "client-real-error", delivery: "auto", input: { type: "command", name: "compact", arguments: "" } },
+      });
+      await tick();
+      t.mock.timers.tick(delay);
+      await flushTicks();
+      bridge.notify("session.event", {
+        sessionId: "native-new",
+        event: { type: "turn/start", seq: 30, time: 1_700_000_000, data: { turn: 1 } },
+        images: [],
+      });
+      gate.resolve();
+      await flushTicks(4);
+      assert.deepEqual(
+        events.filter((event) => event.type === "session.turn").map((event) => event.state),
+        ["started"],
+      );
+      bridge.notify("session.event", {
+        sessionId: "native-new",
+        event: { type: "turn/end", seq: 31, time: 1_700_000_003, data: { turn: 1, reason: { kind: "completed" } } },
+        images: [],
+      });
+      await flushTicks();
+      const turns = events.filter((event) => event.type === "session.turn");
+      assert.deepEqual(turns.map((event) => event.state), ["started", "completed"]);
+      const completed = turns[1];
+      assert.equal(
+        completed?.type === "session.turn" && completed.metrics?.find((metric) => metric.label === "Elapsed")?.value,
+        "3.0s",
+      );
+      assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
+      await connection.close();
     });
-    await tick();
-    t.mock.timers.tick(2_000);
-    await flushTicks();
-    bridge.notify("session.event", {
-      sessionId: "native-new",
-      event: { type: "turn/start", seq: 30, time: 1_700_000_000, data: { turn: 1 } },
-      images: [],
-    });
-    gate.resolve();
-    await flushTicks(4);
-    assert.deepEqual(
-      events.filter((event) => event.type === "session.turn").map((event) => event.state),
-      ["started"],
-    );
-    bridge.notify("session.event", {
-      sessionId: "native-new",
-      event: { type: "turn/end", seq: 31, time: 1_700_000_003, data: { turn: 1, reason: { kind: "completed" } } },
-      images: [],
-    });
-    await flushTicks();
-    const turns = events.filter((event) => event.type === "session.turn");
-    assert.deepEqual(turns.map((event) => event.state), ["started", "completed"]);
-    const completed = turns[1];
-    assert.equal(
-      completed?.type === "session.turn" && completed.metrics?.find((metric) => metric.label === "Elapsed")?.value,
-      "3.0s",
-    );
-    assert.equal(events.filter((event) => event.type === "session.prompt_result").length, 1);
-    await connection.close();
-  });
+  }
 
   it("keeps an acknowledged command turn open when command/done arrives before the RPC", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -3772,6 +3774,23 @@ describe("dsh provider model catalog and fallback", () => {
     });
   }
 
+  it("does not carry the previous model's effort across a model-only switch", async () => {
+    const bridge = new FakeBridge();
+    bridge.initialized.catalog.defaultModel = { provider: "deepseek", model: "chat", reasoningEffort: "high" };
+    bridge.initialized.catalog.models.push({
+      id: "account/fast", provider: "account", model: "fast", name: "Fast", providerName: "Account",
+      reasoningEfforts: [{ id: "off", name: "Off" }],
+    });
+    const { connection } = await openSession(bridge);
+    await connection.send({
+      type: "session.configure", requestId: "switch", sessionId: "paseo-1", changes: { model: "account/fast" },
+    });
+    await tick();
+    const configured = bridge.calls.find(call => call.method === "session.configure");
+    assert.deepEqual((configured?.params as { model?: unknown }).model, { provider: "account", model: "fast" });
+    await connection.close();
+  });
+
   it("preserves an unlisted resumed model when changing only its reasoning effort", async () => {
     const bridge = new FakeBridge();
     bridge.initialized.catalog.models = [{
@@ -3793,7 +3812,7 @@ describe("dsh provider model catalog and fallback", () => {
       type: "session.open",
       requestId: "open-resumed",
       sessionId: "paseo-1",
-      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true, model: "account/chat" },
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true, model: "account/chat", thinkingOption: "high" },
       persistence: { version: 1, data: { dshSessionId: "native-old" } },
       history: "replay",
     });
@@ -3803,6 +3822,7 @@ describe("dsh provider model catalog and fallback", () => {
     assert.ok(opened?.type === "session.opened");
     const config = events.findLast((event) => event.type === "session.config");
     assert.equal(config?.type === "session.config" ? config.config.model : undefined, "legacy/retired");
+    assert.equal(config?.config.thinkingOption, undefined);
     await connection.send({
       type: "session.configure",
       requestId: "cfg-effort",

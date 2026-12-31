@@ -930,9 +930,7 @@ async function openSession(
     session = {
       paseoId: input.sessionId,
       nativeId: opened.sessionId,
-      config: selection
-        ? { ...input.config, thinkingOption: selection.reasoningEffort }
-        : input.config,
+      config: { ...input.config, thinkingOption: opened.model?.reasoningEffort },
       open: opened,
       bridge,
       releaseBridgeListeners: [],
@@ -1201,20 +1199,18 @@ function settlePendingCommand(
   emit: (event: ProviderEvent) => void,
 ): boolean {
   try {
+    if (session.closed) {
+      emitPromptFailure(input, outcome.kind === "error" ? errorMessage(outcome.error) : "DSH session closed during command", emit);
+      return false;
+    }
+    // A real turn owns its result even if the command RPC subsequently fails.
+    if (dispatch.observedTurn || (outcome.kind === "result" && outcome.result.running)) {
+      acceptTurn(session, input, dispatch, dispatch.commandTurnId, emit);
+      return false;
+    }
     if (outcome.kind === "error") {
       cancelCommandAfterTimeout(session, outcome.error);
       emitPromptFailure(input, errorMessage(outcome.error), emit);
-      return false;
-    }
-    if (
-      outcome.result.running ||
-      dispatch.sawRunning ||
-      dispatch.observedTurn ||
-      dispatch.deferred !== null
-    ) {
-      // The command woke the agent (/goal, /plan): report it as this prompt's turn;
-      // finishing the turn refreshes the command list.
-      acceptTurn(session, input, dispatch, dispatch.commandTurnId, emit);
       return false;
     }
     emitPromptResult(input, { type: "completed" }, emit);
@@ -1289,12 +1285,11 @@ function settleAcknowledgedCommand(
   outcome: CommandOutcome,
   emit: (event: ProviderEvent) => void,
 ): void {
+  if (session.dispatch !== dispatch) return;
   releaseDispatch(session, dispatch);
-  if (session.closed || session.activeTurnId !== dispatch.commandTurnId) return;
+  if (session.closed || session.activeTurnId !== dispatch.commandTurnId || dispatch.observedTurn) return;
   if (outcome.kind === "error") {
     cancelCommandAfterTimeout(session, outcome.error);
-    // A real DSH turn owns its terminal; let turn/end or idle report it.
-    if (dispatch.observedTurn) return;
     finishCommandTurn(
       session,
       session.cancelRequested
@@ -1304,7 +1299,7 @@ function settleAcknowledgedCommand(
     );
     return;
   }
-  if (outcome.result.running || dispatch.sawRunning || dispatch.observedTurn) return;
+  if (outcome.result.running) return;
   finishCommandTurn(
     session,
     session.cancelRequested ? { state: "canceled" } : { state: "completed" },
@@ -1422,11 +1417,12 @@ async function configureSession(
   const currentModel = modelId(source, session.open.model) ?? session.config.model;
   const currentMode = session.open.preset ?? session.config.mode;
   const currentThinking = session.open.model?.reasoningEffort ?? session.config.thinkingOption;
+  const model = nullableChange(input.changes.model, currentModel);
   const next: ProviderSessionConfig = {
     ...session.config,
-    model: nullableChange(input.changes.model, currentModel),
+    model,
     mode: nullableChange(input.changes.mode, currentMode),
-    thinkingOption: nullableChange(input.changes.thinkingOption, currentThinking),
+    thinkingOption: nullableChange(input.changes.thinkingOption, model === currentModel ? currentThinking : undefined),
     settings: input.changes.settings
       ? { ...session.config.settings, ...input.changes.settings }
       : session.config.settings,

@@ -991,7 +991,7 @@ export class BridgeService {
     for (const provider of llm.listProviders()) {
       try {
         for (const model of await llm.listModels(provider.id)) {
-          let reasoning: Awaited<ReturnType<NonNullable<HostServices["llm"]["resolveModelInfo"]>>>["reasoning"];
+          let reasoning;
           try {
             reasoning = (await llm.resolveModelInfo?.(provider.id, model.id))?.reasoning;
           } catch {
@@ -1004,9 +1004,7 @@ export class BridgeService {
             name: model.name ?? model.id,
             providerName: provider.name ?? provider.id,
             reasoningEfforts: reasoning?.efforts,
-            ...(reasoning?.defaultEffort !== undefined
-              ? { defaultEffort: reasoning.defaultEffort }
-              : {}),
+            defaultEffort: reasoning?.defaultEffort,
           });
         }
       } catch {
@@ -1048,7 +1046,7 @@ export class BridgeService {
           }
         : {}),
     };
-    this.catalogDefault = { ...(defaultModel ? { model: defaultModel } : {}) };
+    this.catalogDefault = { model: defaultModel };
     return result;
   }
 

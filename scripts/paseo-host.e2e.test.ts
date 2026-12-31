@@ -8,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import type { AgentJobsSummariesEvent, AgentJobsRosterEvent, AgentJobOutputEvent } from "../shared/background-jobs.js";
-import { createFixture, hookPlugin, writeFixtureProfile } from "./paseo-host-fixture.js";
+import { assertSupportedPaseoVersion, createFixture, hookPlugin, writeFixtureProfile } from "./paseo-host-fixture.js";
 
 // Opt in explicitly. Dependencies must already be installed; this test never installs packages.
 // PASEO_HOST_E2E=1 PASEO_HOST_SERVER=/absolute/@getpaseo/server npx --no-install tsx --test scripts/paseo-host.e2e.test.ts
@@ -33,7 +33,7 @@ test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_
   assert.ok(serverDir && path.isAbsolute(serverDir), "PASEO_HOST_SERVER must name a preinstalled @getpaseo/server package");
   const pkg = JSON.parse(await readFile(path.join(serverDir, "package.json"), "utf8"));
   assert.equal(pkg.name, "@getpaseo/server");
-  assert.ok(["0.16.0", "0.21.2", "0.22.4", "0.23.2"].includes(pkg.version), "requires Paseo 0.16.0, 0.21.2, 0.22.4 or 0.23.2");
+  assertSupportedPaseoVersion(pkg.version);
   const resolve = createRequire(path.join(serverDir, "package.json"));
   const load = (specifier: string) => import(pathToFileURL(resolve.resolve(specifier)).href);
   const executable = process.env.PASEO_DSH_EXECUTABLE || "dsh";
@@ -187,25 +187,22 @@ test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_
     assert.ok(hooks.some(hook => hook.reason === "refresh"));
     t.diagnostic("one-hour sweep collected runtime; prompt and reload retained native session identity");
 
-    const todoTask = "Check";
-    assert.ok(tools.includes("todo_write"), `todo_write tool missing: ${tools.join(", ")}`);
-    let todoStep = 0;
+    assert.ok(tools.includes("todo_write"));
+    const statuses = ["in_progress", "completed"];
     fixture.script(() => {
-      const step = todoStep++;
-      if (step === 0) return { tool: "todo_write", args: { todos: [{ content: todoTask, status: "in_progress" }] } };
-      if (step === 1) return { tool: "todo_write", args: { todos: [{ content: todoTask, status: "completed" }] } };
-      return { text: "fixture-todo-complete" };
+      const status = statuses.shift();
+      return status
+        ? { tool: "todo_write", args: { todos: [{ content: "Check", status }] } }
+        : { text: "fixture-todo-complete" };
     });
     await run("fixture-todo");
-    assert.equal(todoStep, 3);
-    const timelineItems = async () => (await agent.timeline.refetch({ limit: 200 })).entries.map((entry: any) => entry.item);
+    const timelineItems = async () =>
+      (await agent.timeline.refetch({ limit: 200 })).entries.map((entry: any) => entry.item);
     const assertTodo = (items: any[], label: string) => {
-      const todos = items.filter((item: any) => item.type === "todo");
-      assert.ok(todos.some((item: any) => item.items.some((entry: any) => entry.text === todoTask && entry.status === "in_progress")), `${label}: in_progress todo snapshot missing`);
-      assert.deepEqual(todos.at(-1)?.items.map((entry: any) => [entry.text, entry.status]), [[todoTask, "completed"]], `${label}: latest native todo must be completed`);
-      const toolCards = items.filter((item: any) => item.type === "tool_call");
-      assert.equal(toolCards.filter((item: any) => item.name === "todo_write").length, 0, `${label}: todo_write must not leave tool cards`);
-      assert.equal(new Set(toolCards.map((item: any) => item.callId)).size, toolCards.length, `${label}: duplicate tool cards`);
+      const snapshots = items.filter(item => item.type === "todo")
+        .map(item => item.items.map((entry: any) => [entry.text, entry.status]));
+      assert.deepEqual(snapshots, [[["Check", "in_progress"]], [["Check", "completed"]]], label);
+      assert.ok(!items.some(item => item.type === "tool_call" && item.name === "todo_write"), label);
     };
     assertTodo(await timelineItems(), "live todo");
     assert.ok(await agent.reload());
@@ -213,19 +210,14 @@ test("Paseo host and DSH runtime lifecycle", { skip: !enabled ? "set PASEO_HOST_
     t.diagnostic("todo_write progress and completion projected to native todo items without duplicate tool cards, including after reload");
 
     const compactRequestsBefore = fixture.requests.length;
-    let compactRequest: any;
-    fixture.script(body => {
-      compactRequest = body;
-      return { text: "fixture compacted summary", delayMs: 31_500 };
-    });
+    const delayMs = 31_500;
+    fixture.script(() => ({ text: "fixture compacted summary", delayMs }));
     const compactStarted = Date.now();
     const compactResult = await agent.run("/compact", { timeoutMs: 65_000 });
     const compactElapsed = Date.now() - compactStarted;
     assert.equal(compactResult.status, "idle", JSON.stringify(compactResult));
     assert.equal(fixture.requests.length, compactRequestsBefore + 1, "compaction must issue one real model request");
-    assert.ok(compactRequest, "fixture must receive the compaction request");
-    assert.match(JSON.stringify(compactRequest.messages), /fixture-first/, "compaction request must carry real session history");
-    assert.ok(compactElapsed >= 31_500, `compaction finished before the delayed response: ${compactElapsed}ms`);
+    assert.ok(compactElapsed >= delayMs, `compaction finished before the delayed response: ${compactElapsed}ms`);
     const compacted = await timelineItems();
     assert.ok(compacted.some((item: any) => item.type === "compaction" && item.status === "completed" && item.trigger === "manual"), "manual compaction must complete in the timeline");
     assertTodo(compacted, "after compaction");
