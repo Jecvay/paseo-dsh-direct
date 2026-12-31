@@ -2,8 +2,11 @@
 
 ## 0.4.2
 
+- Show DSH session tasks in Paseo's native task list. `todo_write` calls appear as the composer `tasks` pill and timeline progress rows instead of raw tool cards; successful calls stay hidden while top-level failures remain visible as error cards. Subagent task lists stay inside their own panel and Agent Teams shared task boards keep their separate tool cards.
 - Keep only models the active DSH profile's catalog returns in Paseo's provider list. An unconfigured DSH default model is no longer added to the catalog, so an account-only profile no longer shows an extra `deepseek-official` model without an API key; the provider page and subagent model settings now agree.
 - New sessions use an available catalog model when the profile's configured default is unavailable, instead of forwarding the unavailable model to DSH. Resumed sessions keep DSH's recorded model and thinking effort.
+- Long-running slash commands such as `/compact` now run to completion instead of ending at the bridge's 30-second limit. A command still running after two seconds appears as an active turn so Paseo's send request can finish; it stays cancellable and settles when the command completes, fails or is canceled.
+- Short commands keep their existing behavior. A command that wakes the agent (such as `/plan <message>`) remains a normal turn with turn metrics; a command that does not start a model turn (such as `/compact`) completes without adding to the turn count or showing turn metrics.
 - Update from Settings → Plugins to 0.4.2 and reload; no Paseo minimum version change. Third-party providers configured in another DSH profile still need their model entries merged into the active profile as described in the installation guide.
 
 ## 0.4.1
