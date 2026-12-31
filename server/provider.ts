@@ -35,10 +35,12 @@ import { pathToFileURL } from "node:url";
 import { slashLine } from "../shared/bridge-protocol.js";
 import { DEFAULT_STARTUP_TIMEOUT_SECONDS } from "../shared/startup-timeout.js";
 import {
+  BridgeRequestTimeoutError,
   bridgeEnv,
   describeDshLaunch,
   LIST_SESSIONS_TIMEOUT_MS,
   resolveDshLaunch,
+  SESSION_COMMAND_TIMEOUT_MS,
   type BridgeMcpServer,
   type DshBridge,
   type DshLaunch,
@@ -83,6 +85,10 @@ const SESSION_SETTING_KEYS: ReadonlySet<string> = new Set([
 ]);
 // Leave room for the host's ten-second safety-query deadline and IPC overhead.
 const RUNTIME_SAFETY_TIMEOUT_MS = 5_000;
+/** Let short commands finish on the existing path before acknowledging a turn. */
+const COMMAND_ACK_GRACE_MS = 2_000;
+/** Stop a timed-out DSH command without holding up the failed turn. */
+const COMMAND_CANCEL_TIMEOUT_MS = 5_000;
 
 type DetectVersion = (
   executable: string,
@@ -116,6 +122,14 @@ interface Dispatch {
   sawRunning: boolean;
   /** A terminal DSH reported before the RPC returned, with metrics measured when it happened. */
   deferred: TerminalReport | null;
+  /** Turn id reported to Paseo if a pending command is acknowledged early. */
+  commandTurnId?: string;
+  /** True once Paseo was told a pending command is an active turn. */
+  acknowledged: boolean;
+  /** A real DSH `turn/start` or `running` status was observed for this dispatch. */
+  observedTurn: boolean;
+  /** Promotes a still-pending command into an active turn after the grace window. */
+  ackTimer: ReturnType<typeof setTimeout> | null;
 }
 
 /** A finished turn, measured at the moment DSH reported its end. */
@@ -430,19 +444,21 @@ function listenToSessionBridge(
         // The prompt path emits its own bubble with the clientMessageId.
         if (event.type === "user/message" && session.dispatch?.kind === "prompt") return;
         if (event.type === "turn/start") {
+          if (session.dispatch?.kind === "command") session.dispatch.observedTurn = true;
           // Start measuring at DSH's own timestamp. A prompt may still be in
           // flight, so this runs before Paseo's turn exists.
-          if (!session.activeTurnId && !session.turnMeasurement) {
+          if (!session.turnMeasurement) {
             beginTurnMeasurement(session, eventTime(event.time));
           }
           // A turn nobody dispatched from Paseo: a /goal continuation or a queued
           // follow-up that DSH drains without going idle.
-          if (!session.activeTurnId && !session.dispatch) {
+          if (!session.activeTurnId && (!session.dispatch || session.dispatch.acknowledged)) {
             startTurn(session, `dsh-auto-${randomUUID()}`, emit);
           }
           return;
         }
         if (event.type === "turn/end") {
+          if (session.dispatch?.kind === "command") session.dispatch.observedTurn = true;
           const terminal = classifyTurnEnd(event.data);
           // Failures reach Paseo through session.turn; other abnormal ends become notices.
           if (terminal.state !== "failed") {
@@ -454,7 +470,7 @@ function listenToSessionBridge(
           flushWaitingChildren(session, session.nativeId, emit);
           const report = terminalReport(session, terminal, eventTime(event.time));
           // DSH can finish before the prompt or command RPC returns.
-          if (!session.activeTurnId && session.dispatch) {
+          if (!session.activeTurnId && session.dispatch && !session.dispatch.acknowledged) {
             session.dispatch.deferred = report;
             // Metrics are settled; do not let a failed RPC leak this clock into
             // the next turn.
@@ -586,14 +602,26 @@ function listenToSessionBridge(
       if (isCurrentSession(sessionId)) {
         session.activityRevision += 1;
         if (status === "running") {
-          if (session.dispatch) session.dispatch.sawRunning = true;
+          if (session.dispatch) {
+            session.dispatch.sawRunning = true;
+            if (session.dispatch.kind === "command") session.dispatch.observedTurn = true;
+          }
           return;
         }
         session.coalescer.flush(session.nativeId);
         const terminal: TurnTerminal = { state: session.cancelRequested ? "canceled" : "completed" };
         const report = terminalReport(session, terminal, Date.now());
-        if (session.activeTurnId) finishTurn(session, report, emit);
-        else if (session.dispatch?.sawRunning && !session.dispatch.deferred) {
+        if (session.activeTurnId) {
+          // `/compact` runs maintenance while the public agent status stays idle;
+          // an idle notification alone must not end its synthetic command turn.
+          if (isSyntheticCommandTurn(session)) return;
+          finishTurn(session, report, emit);
+        } else if (
+          session.dispatch &&
+          !session.dispatch.acknowledged &&
+          session.dispatch.sawRunning &&
+          !session.dispatch.deferred
+        ) {
           session.dispatch.deferred = report;
           // Settled at idle; never let an aborted RPC leak this clock forward.
           session.turnMeasurement = undefined;
@@ -672,6 +700,7 @@ function failSession(
   jobsObserver?: SessionJobsObserver,
 ): void {
   if (session.closed) return;
+  clearCommandAck(session.dispatch);
   session.closed = true;
   jobsObserver?.onSessionClosed(session.paseoId);
   session.releaseBridgeListeners.forEach((release) => release());
@@ -1024,6 +1053,10 @@ async function promptSession(
 ): Promise<void> {
   const session = requireSession(state.sessions, input.sessionId);
   if (input.prompt.delivery === "steer") {
+    if (isSyntheticCommandTurn(session)) {
+      emitPromptFailure(input, "Wait for the running DSH command to finish", state.emit);
+      return;
+    }
     // Capture the turn before awaiting: the host compares the acknowledgement
     // against the turn it asked to steer, so re-reading `activeTurnId` after the
     // await (which a turn/end or new turn/start can change) would name the wrong
@@ -1077,8 +1110,7 @@ async function promptSession(
   } catch (error) {
     emitPromptFailure(input, errorMessage(error), state.emit);
   } finally {
-    session.dispatch = null;
-    if (!session.activeTurnId) session.turnMeasurement = undefined;
+    releaseDispatch(session, dispatch);
   }
 }
 
@@ -1089,32 +1121,87 @@ async function runCommand(
   emit: (event: ProviderEvent) => void,
 ): Promise<void> {
   const dispatch = beginDispatch(session, "command", input.prompt.clientMessageId);
-  try {
-    // DSH records command/run and command/done; the projector renders both.
-    const result = await session.bridge.request("session.command", {
+  const turnId = dispatch.commandTurnId!;
+  // DSH records command/run and command/done; the projector renders both.
+  const request = session.bridge.request(
+    "session.command",
+    {
       sessionId: session.nativeId,
       name: command.name,
       arguments: command.arguments,
+    },
+    SESSION_COMMAND_TIMEOUT_MS,
+  );
+  let result: BridgeMethods["session.command"]["result"] | undefined;
+  let failure: unknown;
+  let failed = false;
+  // Attach a handler immediately so a timer win later cannot leave a rejection unhandled.
+  const settled = request.then(
+    (value) => {
+      result = value;
+    },
+    (error) => {
+      failed = true;
+      failure = error;
+    },
+  );
+  const acknowledgment = new Promise<"ack">((resolve) => {
+    dispatch.ackTimer = setTimeout(() => {
+      dispatch.ackTimer = null;
+      resolve("ack");
+    }, COMMAND_ACK_GRACE_MS);
+  });
+  const outcome = await Promise.race([settled.then(() => "settled" as const), acknowledgment]);
+  if (
+    outcome === "ack" &&
+    session.dispatch === dispatch &&
+    !session.closed &&
+    !session.activeTurnId &&
+    !session.cancelRequested
+  ) {
+    clearCommandAck(dispatch);
+    dispatch.acknowledged = true;
+    // Do not start turn metrics here: a real DSH turn/start must keep its own time,
+    // while a synthetic command turn carries no footer metrics.
+    acceptTurn(session, input, dispatch, turnId, emit, { measure: false });
+    void settled.then(() => {
+      settleAcknowledgedCommand(session, dispatch, turnId, { result, failure, failed }, emit);
     });
-    if (result.running || dispatch.sawRunning) {
+    return;
+  }
+  clearCommandAck(dispatch);
+  if (outcome === "ack") await settled;
+  try {
+    if (failed) {
+      if (failure instanceof BridgeRequestTimeoutError) void cancelTimedOutCommand(session);
+      emitPromptFailure(input, errorMessage(failure), emit);
+      return;
+    }
+    if (result!.running || dispatch.sawRunning) {
       // The command woke the agent (/goal, /plan): report it as this prompt's turn;
       // finishing the turn refreshes the command list.
-      acceptTurn(session, input, dispatch, `dsh-command-${input.prompt.clientMessageId}`, emit);
+      acceptTurn(session, input, dispatch, turnId, emit);
       return;
     }
     emitPromptResult(input, { type: "completed" }, emit);
-  } catch (error) {
-    emitPromptFailure(input, errorMessage(error), emit);
-    return;
   } finally {
-    session.dispatch = null;
-    if (!session.activeTurnId) session.turnMeasurement = undefined;
+    releaseDispatch(session, dispatch);
   }
   await refreshCommands(session, emit);
 }
 
 function beginDispatch(session: SessionState, kind: Dispatch["kind"], clientMessageId: string): Dispatch {
-  session.dispatch = { kind, clientMessageId, sawRunning: false, deferred: null };
+  session.cancelRequested = false;
+  session.dispatch = {
+    kind,
+    clientMessageId,
+    sawRunning: false,
+    deferred: null,
+    ...(kind === "command" ? { commandTurnId: `dsh-command-${clientMessageId}` } : {}),
+    acknowledged: false,
+    observedTurn: false,
+    ackTimer: null,
+  };
   return session.dispatch;
 }
 
@@ -1125,10 +1212,91 @@ function acceptTurn(
   dispatch: Dispatch,
   turnId: string,
   emit: (event: ProviderEvent) => void,
+  options: { measure?: boolean } = {},
 ): void {
   emitPromptResult(input, { type: "turn", turnId }, emit);
-  startTurn(session, turnId, emit);
+  startTurn(session, turnId, emit, options.measure !== false);
   if (dispatch.deferred) finishTurn(session, dispatch.deferred, emit);
+}
+
+/** True while Paseo sees an early-acknowledged command turn that has no DSH turn behind it. */
+function isSyntheticCommandTurn(session: SessionState): boolean {
+  const dispatch = session.dispatch;
+  return (
+    dispatch?.kind === "command" &&
+    dispatch.acknowledged &&
+    !dispatch.observedTurn &&
+    session.activeTurnId === dispatch.commandTurnId
+  );
+}
+
+function finishAcknowledgedCommandError(
+  session: SessionState,
+  error: unknown,
+  emit: (event: ProviderEvent) => void,
+): void {
+  if (error instanceof BridgeRequestTimeoutError) void cancelTimedOutCommand(session);
+  finishCommandTurn(
+    session,
+    session.cancelRequested
+      ? { state: "canceled" }
+      : { state: "failed", error: { message: errorMessage(error) } },
+    emit,
+  );
+}
+
+/** Settles a command that Paseo already sees as an active turn. */
+function settleAcknowledgedCommand(
+  session: SessionState,
+  dispatch: Dispatch,
+  turnId: string,
+  outcome: {
+    result: BridgeMethods["session.command"]["result"] | undefined;
+    failure: unknown;
+    failed: boolean;
+  },
+  emit: (event: ProviderEvent) => void,
+): void {
+  releaseDispatch(session, dispatch);
+  if (session.closed || session.activeTurnId !== turnId) return;
+  if (outcome.failed) {
+    finishAcknowledgedCommandError(session, outcome.failure, emit);
+    return;
+  }
+  if (outcome.result?.running || dispatch.sawRunning || dispatch.observedTurn) return;
+  finishCommandTurn(
+    session,
+    session.cancelRequested ? { state: "canceled" } : { state: "completed" },
+    emit,
+  );
+}
+
+async function cancelTimedOutCommand(session: SessionState): Promise<void> {
+  if (session.closed) return;
+  try {
+    await session.bridge.request(
+      "session.cancel",
+      { sessionId: session.nativeId },
+      COMMAND_CANCEL_TIMEOUT_MS,
+    );
+  } catch {
+    // The command request already failed; stopping it is best effort.
+  }
+}
+
+function clearCommandAck(dispatch: Dispatch | null | undefined): void {
+  if (!dispatch?.ackTimer) return;
+  clearTimeout(dispatch.ackTimer);
+  dispatch.ackTimer = null;
+}
+
+function releaseDispatch(session: SessionState, dispatch: Dispatch): void {
+  clearCommandAck(dispatch);
+  if (session.dispatch === dispatch) session.dispatch = null;
+  if (!session.activeTurnId) {
+    session.turnMeasurement = undefined;
+    session.cancelRequested = false;
+  }
 }
 
 async function fetchCommands(bridge: DshBridge, sessionId: string): Promise<SlashCommand[]> {
@@ -1171,6 +1339,11 @@ async function interruptSession(
   const session = requireSession(state.sessions, input.sessionId);
   session.cancelRequested = true;
   await session.bridge.request("session.cancel", { sessionId: session.nativeId });
+  if (isSyntheticCommandTurn(session)) {
+    // Paseo waits only briefly after acknowledging an interrupt; settle the
+    // command turn now instead of waiting for the aborted command RPC to reject.
+    finishCommandTurn(session, { state: "canceled" }, state.emit);
+  }
   state.emit({ type: "request.completed", requestId: input.requestId });
 }
 
@@ -1335,6 +1508,7 @@ async function closeSession(
 ): Promise<void> {
   const closing = requireSession(state.sessions, input.sessionId);
   const wasClosed = closing.closed;
+  clearCommandAck(closing.dispatch);
   for (const permissionId of closing.pendingInteractions.keys()) {
     state.emit({ type: "session.permission_resolved", sessionId: closing.paseoId, permissionId });
   }
@@ -2286,10 +2460,11 @@ function startTurn(
   session: SessionState,
   turnId: string,
   emit: (event: ProviderEvent) => void,
+  measure = true,
 ): void {
   session.activeTurnId = turnId;
   session.cancelRequested = false;
-  beginTurnMeasurement(session, Date.now());
+  if (measure) beginTurnMeasurement(session, Date.now());
   emit({ type: "session.turn", sessionId: session.paseoId, turnId, state: "started" });
 }
 
@@ -2377,6 +2552,29 @@ function finishTurn(
   session.turnMeasurement = undefined;
   if (terminal.state === "completed") session.turnsCompleted += 1;
   emitSessionMetrics(session, emit);
+  void refreshCommands(session, emit);
+}
+
+/** Ends a command turn that has no DSH turn behind it: no footer metrics or Turns count. */
+function finishCommandTurn(
+  session: SessionState,
+  terminal: TurnTerminal,
+  emit: (event: ProviderEvent) => void,
+): void {
+  const turnId = session.activeTurnId;
+  if (!turnId) return;
+  emit({
+    type: "session.turn",
+    sessionId: session.paseoId,
+    turnId,
+    state: terminal.state,
+    ...(terminal.state === "failed"
+      ? { error: terminal.error ?? { message: "DSH command failed" } }
+      : {}),
+  });
+  session.activeTurnId = null;
+  session.cancelRequested = false;
+  session.turnMeasurement = undefined;
   void refreshCommands(session, emit);
 }
 

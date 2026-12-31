@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2
+
+- Long-running slash commands such as `/compact` now run to completion instead of ending at the bridge's 30-second limit. After two seconds the command appears as an active turn so Paseo's send request can finish; it stays cancellable and settles when the command completes, fails or is cancelled.
+- Short commands keep their existing behavior. A command that wakes the agent (such as `/plan <message>`) remains a normal turn with turn metrics; a command that does not start a model turn (such as `/compact`) completes without adding to the turn count or showing turn metrics.
+- Update the plugin to 0.4.2 and reload it; no configuration change is needed.
+
 ## 0.4.1
 
 - Add DSH Agent Teams controls. When the active DSH profile mounts the Agent Teams service, open sessions can enable or disable DSH Agent Teams from Paseo session settings while idle, and the control follows changes made in DSH. Plugin settings under **Agent Teams** choose whether new sessions follow the DSH profile's own default, enable Agent Teams, or disable it; resumed sessions keep DSH's saved choice.

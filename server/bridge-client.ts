@@ -52,6 +52,16 @@ function trackBridgeChild(child: ChildProcessWithoutNullStreams): void {
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** Deadline for listing sessions: a cold title fold costs seconds per hundred sessions. */
 export const LIST_SESSIONS_TIMEOUT_MS = 120_000;
+/** Deadline for slash commands: `/compact` replies only after DSH finishes the work. */
+export const SESSION_COMMAND_TIMEOUT_MS = 30 * 60_000;
+
+/** A bridge request exceeded its deadline; DSH may still be running the underlying work. */
+export class BridgeRequestTimeoutError extends Error {
+  constructor(readonly method: string) {
+    super(`DSH bridge request timed out: ${method}`);
+    this.name = "BridgeRequestTimeoutError";
+  }
+}
 
 export interface DshBridge {
   readonly initialized: BridgeInitializeResult;
@@ -655,7 +665,7 @@ class JsonlBridgeClient implements DshBridge {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`DSH bridge request timed out: ${method}`));
+        reject(new BridgeRequestTimeoutError(method));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout });
       const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
