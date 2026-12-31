@@ -13,6 +13,7 @@ import type { DshBridge, LaunchBridgeOptions } from "./bridge-client.js";
 import { DEFAULT_PROFILE, LEGACY_PROFILE } from "../shared/profile.js";
 import type { DshSettingsValues } from "../shared/settings.js";
 import type { SubagentSettingsView } from "../shared/subagent-settings.js";
+import type { ModelImportApplyResult, ModelImportPreview } from "../shared/model-import.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
@@ -49,9 +50,21 @@ const providerLaunch: ProviderLaunch = {
   env: { DSH_HOME: "/test/dsh-home" },
 };
 
-async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boolean; launch?: ProviderLaunch } = {}) {
+const modelImportPreview: ModelImportPreview = {
+  supported: true,
+  profile: "paseo-dsh-direct",
+  sourceAvailable: true,
+  providers: [],
+  revision: "native-model-import",
+};
+const modelImportResult: ModelImportApplyResult = {
+  changed: true, addedProviders: 1, updatedProviders: 0, addedModels: 1, replacedModels: 0,
+};
+
+async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boolean; launch?: ProviderLaunch; connectOnDiscovery?: boolean } = {}) {
   const launch = options.launch ?? providerLaunch;
   const launches: Array<{ options: LaunchBridgeOptions; snapshot: LaunchBridgeOptions; bridge: DshBridge; closed: number }> = [];
+  const bridgeRequests: Array<{ method: string; params: unknown }> = [];
   const warnings: string[] = [];
   const reads: string[] = [];
   let releaseLaunch = () => {};
@@ -69,6 +82,7 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
   const handlers = new Map<string, Handler>();
   const discovery: string[] = [];
   const paseo = { providers: {
+    async listAvailable() { return {}; },
     async refresh(input: { providers: string[] }) {
       assert.deepEqual(input, { providers: ["dsh-pi"] });
       discovery.push("refresh");
@@ -78,6 +92,10 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
     async listModels(id: string) {
       assert.equal(id, "dsh-pi");
       discovery.push("listModels");
+      if (options.connectOnDiscovery) {
+        const connection = await provider!.connect({ versions: [1], capabilities: [], launch });
+        await connection.close();
+      }
       return { models: [] };
     },
   } };
@@ -110,9 +128,17 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
         catalog: { models: [], presets: [] },
       },
       async request(method, params) {
-        assert.equal(method, "subagent.settings.read");
-        assert.deepEqual(params, {});
-        return view as never;
+        bridgeRequests.push({ method, params });
+        if (method === "subagent.settings.read") {
+          assert.deepEqual(params, {});
+          return view as never;
+        }
+        if (method === "model-import.preview") {
+          assert.deepEqual(params, {});
+          return modelImportPreview as never;
+        }
+        if (method === "model-import.apply") return modelImportResult as never;
+        throw new Error(`unexpected bridge request ${method}`);
       },
       on: () => () => {},
       onFailure: () => () => {},
@@ -154,7 +180,7 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
   assert.ok(provider);
   return {
     handlers,
-    launches, warnings, reads, discovery, settings, hostProcess, exits, exited, launched,
+    launches, bridgeRequests, warnings, reads, discovery, settings, hostProcess, exits, exited, launched,
     releaseLaunch: () => releaseLaunch(),
     async connect() {
       return provider!.connect({ versions: [1], capabilities: [], launch });
@@ -167,6 +193,21 @@ async function fixture(initial: DshSettingsValues, options: { gateLaunch?: boole
     async save(next: DshSettingsValues) {
       const current = await settings.read();
       assert.equal(await settings.save(next, current.revision), true);
+    },
+    async previewModelImport() {
+      const handler = handlers.get("model-import.preview");
+      assert.ok(handler, "the real entry must register previewModelImport");
+      return handler({}, { paseo }) as Promise<ModelImportPreview>;
+    },
+    async applyModelImport(input: { profile: string; revision: string; selection: Array<{ id: string; models?: string[] }> }) {
+      const handler = handlers.get("model-import.apply");
+      assert.ok(handler, "the real entry must register applyModelImport");
+      return handler(input, { paseo }) as Promise<ModelImportApplyResult>;
+    },
+    async refreshModelImport() {
+      const handler = handlers.get("model-import.refresh");
+      assert.ok(handler, "the real entry must register refreshModelImport");
+      return handler({}, { paseo }) as Promise<{ refreshed: boolean }>;
     },
     async dispose() {
       await dispose();
@@ -270,6 +311,44 @@ test("the contribution hot-reads host settings for provider connect and subagent
   assert.deepEqual([...new Set(f.reads)], ["host-0", "host-1", "host-2", "host-3"]);
   assert.deepEqual(f.warnings, []);
   assert.equal(f.launches[0].closed, 0, "the first provider bridge remains alive with its original options");
+});
+
+test("model import handlers use lightweight bridges and keep refresh in a separate RPC", async (t) => {
+  const f = await fixture({}, { connectOnDiscovery: true });
+  t.after(() => f.dispose());
+  assert.equal((await f.previewModelImport()).supported, false);
+  assert.equal(f.launches.length, 0);
+  await f.connect();
+  const preview = await f.previewModelImport();
+  assert.ok(preview.revision.endsWith(":native-model-import"));
+  assert.notEqual(preview.revision, modelImportPreview.revision);
+  const previewLaunch = f.launches[1]!;
+  assert.equal(previewLaunch.options.lightweight, true);
+  assert.equal(previewLaunch.options.createIfMissing, false);
+  assert.equal(previewLaunch.closed, 1);
+  assert.equal(f.bridgeRequests.at(-1)?.method, "model-import.preview");
+  assert.deepEqual(f.discovery, []);
+
+  const result = await f.applyModelImport({
+    profile: preview.profile,
+    revision: preview.revision,
+    selection: [{ id: "kimi", models: ["m"] }],
+  });
+  assert.deepEqual(result, modelImportResult);
+  const applyLaunch = f.launches[2]!;
+  assert.equal(applyLaunch.options.lightweight, true);
+  assert.equal(applyLaunch.closed, 1);
+  assert.deepEqual(f.bridgeRequests.at(-1), {
+    method: "model-import.apply",
+    params: { profile: preview.profile, revision: "native-model-import", selection: [{ id: "kimi", models: ["m"] }] },
+  });
+  assert.deepEqual(f.discovery, []);
+
+  const refreshed = await f.refreshModelImport();
+  assert.deepEqual(refreshed, { refreshed: true });
+  assert.deepEqual(f.discovery, ["refresh", "listModels"], "refresh is a separate RPC after apply");
+  assert.equal(f.launches[3].options.skipSubagentInitialization, true);
+  assert.equal(f.launches[0].closed, 0);
 });
 
 test("invalid timeout text only drops the timeout on both actual entry launch paths", async (t) => {

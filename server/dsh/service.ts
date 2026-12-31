@@ -27,6 +27,7 @@ import type {
 } from "../../shared/bridge-protocol.js";
 import { isPrunedToolResult } from "../tool-result.js";
 import { SubagentSettings } from "./subagent-settings.js";
+import { ModelImport } from "./model-import.js";
 import { canStopSessionRuntime, SubagentRunTracker } from "./runtime-safety.js";
 import { MAX_BRIDGE_JOB_OUTPUT_BYTES, slashLine } from "../../shared/bridge-protocol.js";
 import type { ToolImageOutcome } from "../../shared/bridge-protocol.js";
@@ -207,6 +208,9 @@ export class BridgeService {
   private catalogDefault?: { model?: ModelSelection };
   private readonly subagentSettings: SubagentSettings;
   private subagentSettingsInitializationError?: Error;
+  private readonly modelImport: ModelImport;
+  private readonly lightweight: boolean;
+  private readonly skipSubagentInitialization: boolean;
   private readonly subagentRuns = new SubagentRunTracker();
 
   constructor(
@@ -216,8 +220,12 @@ export class BridgeService {
     private readonly profile = DEFAULT_PROFILE,
     private readonly helpers?: HostHelpers,
     mcpServers?: McpServerHandles,
+    options: { parseEntryYaml?: (text: string) => unknown; lightweight?: boolean; skipSubagentInitialization?: boolean } = {},
   ) {
     this.subagentSettings = new SubagentSettings(ctx, profile);
+    this.modelImport = new ModelImport(ctx, profile, { parseEntryYaml: options.parseEntryYaml });
+    this.lightweight = options.lightweight === true;
+    this.skipSubagentInitialization = options.skipSubagentInitialization === true;
     this.subscriptions.push(
       ctx.on("session/created", (session) => {
         if (session.header.parentSession && session.header.origin !== "side") {
@@ -1063,20 +1071,22 @@ export class BridgeService {
     switch (method) {
       case "bridge.initialize": {
         const missing = missingHostSurface(this.ctx);
-        if (missing.length > 0) {
+        if (missing.length > 0 || this.lightweight) {
           result = { protocolVersion: 1, profile: this.profile, capabilities: {
             stream: true, approvals: false, questions: false, history: true, cancel: true,
-          }, catalog: { models: [], presets: [] }, missing } satisfies BridgeInitializeResult;
+          }, catalog: { models: [], presets: [] }, ...(missing.length ? { missing } : {}) } satisfies BridgeInitializeResult;
           break;
         }
-        try {
-          await this.subagentSettings.initialize();
-          this.subagentSettingsInitializationError = undefined;
-        } catch (error) {
-          this.subagentSettingsInitializationError = new Error(
-            `Subagent settings initialization failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-          console.error(this.subagentSettingsInitializationError.message);
+        if (!this.skipSubagentInitialization) {
+          try {
+            await this.subagentSettings.initialize();
+            this.subagentSettingsInitializationError = undefined;
+          } catch (error) {
+            this.subagentSettingsInitializationError = new Error(
+              `Subagent settings initialization failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            console.error(this.subagentSettingsInitializationError.message);
+          }
         }
         result = {
           protocolVersion: 1,
@@ -1100,6 +1110,12 @@ export class BridgeService {
       case "subagent.settings.save":
         result = await this.subagentSettings.save(params);
         this.subagentSettingsInitializationError = undefined;
+        break;
+      case "model-import.preview":
+        result = await this.modelImport.preview();
+        break;
+      case "model-import.apply":
+        result = await this.modelImport.apply(params);
         break;
       case "session.list":
         result = { sessions: await this.listSessions(listParams(params)) };

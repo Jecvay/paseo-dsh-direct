@@ -36,7 +36,7 @@ function fixture(
     | "schedule"
     | "llm"
     | "agentDefaultModel"
-  > & { throwAgentTeams?: boolean } = {},
+  > & { throwAgentTeams?: boolean; lightweight?: boolean } = {},
   mcpServers?: McpServerHandles,
 ) {
   const listeners = new Map<keyof HostEvents, Array<(...args: any[]) => unknown>>();
@@ -50,7 +50,7 @@ function fixture(
   let created: HostAgent | undefined;
   let createGate = Promise.resolve();
   const models = { provider: "configured", model: "test" };
-  const services = {
+  const services: HostServices = {
     settings: options.settings,
     configEditor: options.configEditor,
     agents: {
@@ -142,7 +142,7 @@ function fixture(
     sessionTitle: undefined,
     appReady: undefined,
     appExit: undefined,
-  } satisfies HostServices;
+  };
   const ctx: HostContext = {
     get: (name) => {
       if (name === "agentTeams" && options.throwAgentTeams)
@@ -165,6 +165,9 @@ function fixture(
     (method, params) => notifications.push({ method, params }),
     "/tmp/paseo-dsh-test-images",
     undefined, undefined, mcpServers,
+    {
+      lightweight: options.lightweight === true,
+    },
   );
   return {
     ctx,
@@ -361,6 +364,49 @@ test("resume preserves an unadvertised saved model and falls back to the catalog
   const fallback = await f.bridge.handle("session.open", { cwd: "/tmp", sessionId: "stored-no-model", resume: true });
   assert.deepEqual(fallback.model, { provider: "account", model: "chat-a" });
   assert.equal(listModelsCalls, 1);
+  await f.bridge.shutdown();
+});
+
+test("lightweight bridge initialization skips subagent writes and catalog discovery", async () => {
+  let mutated = 0;
+  let listed = 0;
+  const f = fixture({
+    lightweight: true,
+    settings: {
+      documentPath: "/test/cordis.patch.yml",
+      describe: () => [{ ns: "subagent-model-selection-settings", revision: 0,
+        value: { enabled: false, allowedModels: [] } }],
+      mutate: async () => { mutated++; },
+    },
+    configEditor: { configuration: () => [{ entry: {
+      options: { id: "subagent-model-selection-settings", config: {} },
+    } }] },
+    llm: {
+      listProviders: () => [{ id: "configured" }],
+      listModels: async () => { listed++; return [{ id: "test" }]; },
+    },
+  });
+  const result = await f.bridge.handle("bridge.initialize");
+  assert.deepEqual(result.catalog, { models: [], presets: [] });
+  assert.equal(mutated, 0);
+  assert.equal(listed, 0);
+  await f.bridge.shutdown();
+});
+
+test("model import bridge methods are routed and unsafe profiles degrade to unsupported", async () => {
+  const f = fixture();
+  const preview = await f.bridge.handle("model-import.preview");
+  assert.equal(preview.supported, false);
+  assert.match(preview.reason ?? "", /writable model provider settings/);
+  await assert.rejects(
+    f.bridge.handle("model-import.apply", { profile: "paseo-dsh-direct", revision: "r", selection: [] }),
+    /model-import-invalid:/,
+  );
+  const parsed = parseRequest(JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "model-import.apply",
+    params: { profile: "paseo-dsh-direct", revision: "r", selection: [] },
+  }));
+  assert.equal(parsed.method, "model-import.apply");
   await f.bridge.shutdown();
 });
 

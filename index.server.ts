@@ -15,7 +15,14 @@ import { DSH_BRIDGE_SOURCE } from "./server/generated-bridge.js";
 import { createDshProvider } from "./server/provider.js";
 import type { ProviderConnection, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { createSubagentSettingsAccess } from "./server/subagent-settings.js";
+import { createModelImportAccess } from "./server/model-import.js";
+import type { SettingsTarget } from "./server/profile-target.js";
 import { readSubagentSettings, saveSubagentSettings } from "./shared/subagent-settings.js";
+import {
+  applyModelImport,
+  previewModelImport,
+  refreshModelImport,
+} from "./shared/model-import.js";
 import { readProviderName, setProviderName } from "./shared/provider-name.js";
 import { getProviderName, updateProviderName } from "./server/provider-name.js";
 
@@ -27,6 +34,7 @@ const HOST_EXIT_DEADLINE_MS = 10_000;
 // package, so name only the discovery calls used here instead of `PaseoApi`.
 type ProviderDiscoveryApi = {
   providers: {
+    listAvailable(): Promise<unknown>;
     refresh(input: { providers: string[] }): Promise<unknown>;
     listModels(provider: string): Promise<{ error?: string | null }>;
   };
@@ -37,6 +45,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(readProviderName, (_input, { paseo }) => getProviderName(paseo.config));
   server.handle(setProviderName, ({ enabled }, { paseo }) => updateProviderName(paseo.config, enabled));
   let providerLaunch: ProviderLaunch | undefined;
+  let observedProviderLaunch = false;
   // Read per call, not once: a changed setting applies to new sessions and new catalog discovery.
   // The default profile lookup follows the environment the bridge actually launches with.
   const configured = (launch?: SessionLaunch) => currentDshConfigured(bridgeEnv(launch ?? {}), settings);
@@ -50,21 +59,41 @@ export default function contribute(server: PluginServerContext) {
   const openBridge = (options: LaunchBridgeOptions) =>
     track(launchDshBridge({ ...options, signal: startup.signal }));
   const connections = new Set<ProviderConnection>();
-  const subagents = createSubagentSettingsAccess({
-    target: async () => {
-      const launch = providerLaunch;
-      return { configured: await configured({ providerLaunch: launch }), launch };
-    },
-    open: ({ configured: { executable, profile, profileIsDefault, startupTimeoutMs }, launch }) => openBridge({
-      bridgeSource: DSH_BRIDGE_SOURCE, executable, profile,
-      createIfMissing: profileIsDefault && profile === DEFAULT_PROFILE, startupTimeoutMs, providerLaunch: launch,
-    }),
+  const settingsTarget = async (): Promise<SettingsTarget> => {
+    const launch = providerLaunch;
+    return { configured: await configured({ providerLaunch: launch }), launch };
+  };
+  const openSettingsBridge = ({ configured, launch }: SettingsTarget, lightweight = false) => openBridge({
+    bridgeSource: DSH_BRIDGE_SOURCE,
+    executable: configured.executable,
+    profile: configured.profile,
+    startupTimeoutMs: configured.startupTimeoutMs,
+    providerLaunch: launch,
+    createIfMissing: !lightweight && configured.profileIsDefault && configured.profile === DEFAULT_PROFILE,
+    ...(lightweight ? { lightweight: true } : {}),
+  });
+  const subagents = createSubagentSettingsAccess({ target: settingsTarget, open: openSettingsBridge });
+  const modelImport = createModelImportAccess({
+    target: settingsTarget,
+    open: (target) => openSettingsBridge(target, true),
   });
   // Provider discovery supplies the same resolved command and environment used for sessions.
   const refreshLaunch = async (paseo: ProviderDiscoveryApi) => {
     await paseo.providers.refresh({ providers: ["dsh-pi"] });
     const result = await paseo.providers.listModels("dsh-pi");
     if (result.error) throw new Error(result.error);
+  };
+  let importDiscoveries = 0;
+  let catalogRevision = 0;
+  const refreshForImport = async (paseo: ProviderDiscoveryApi) => {
+    importDiscoveries++;
+    try {
+      await refreshLaunch(paseo);
+    } catch {
+      throw new Error("Paseo could not load the active DeepSeek Harness profile.");
+    } finally {
+      importDiscoveries--;
+    }
   };
   server.handle(readSubagentSettings, async (_input, { paseo }) => {
     await refreshLaunch(paseo);
@@ -73,6 +102,31 @@ export default function contribute(server: PluginServerContext) {
   server.handle(saveSubagentSettings, async (input, { paseo }) => {
     await refreshLaunch(paseo);
     return subagents.save(input);
+  });
+  server.handle(previewModelImport, async (_input, { paseo }) => {
+    if (!observedProviderLaunch) {
+      // Availability resolves the provider launch without opening a model catalog.
+      await (paseo as ProviderDiscoveryApi).providers.listAvailable().catch(() => undefined);
+    }
+    if (!observedProviderLaunch) {
+      return {
+        supported: false, profile: "", sourceAvailable: false, providers: [], revision: "",
+        reason: "Open the DeepSeek Harness model list in Paseo, then reload this preview.",
+      };
+    }
+    return modelImport.preview();
+  });
+  server.handle(applyModelImport, async (input) => {
+    if (!observedProviderLaunch) throw new Error("model-import-stale: Reload the import preview.");
+    const result = await modelImport.apply(input);
+    if (result.changed) catalogRevision++;
+    return result;
+  });
+  server.handle(refreshModelImport, async (_input, { paseo }) => {
+    // Also recover a stale catalog if the previous write timed out after committing.
+    catalogRevision++;
+    await refreshForImport(paseo);
+    return { refreshed: true };
   });
   const backgroundJobs = createBackgroundJobsHub();
   server.handle(stopAgentJob, (input) => backgroundJobs.stopJob(input));
@@ -87,15 +141,18 @@ export default function contribute(server: PluginServerContext) {
   });
   const provider = createDshProvider({
     configured,
-    observeLaunch: (launch) => { providerLaunch = launch; },
+    catalogRevision: () => catalogRevision,
+    observeLaunch: (launch) => { providerLaunch = launch; observedProviderLaunch = true; },
     command: defaultDshCommand(process.env),
     jobsObserver: backgroundJobs,
-    createBridge: async (launch) => {
+    createBridge: async (launch, discovery) => {
       startup.signal.throwIfAborted();
+      const importDiscovery = discovery && importDiscoveries > 0;
       const { executable, profile, profileIsDefault, startupTimeoutMs } = await configured(launch);
       return openBridge({
         ...launch, bridgeSource: DSH_BRIDGE_SOURCE, executable, profile,
         createIfMissing: profileIsDefault && profile === DEFAULT_PROFILE, startupTimeoutMs,
+        ...(importDiscovery ? { skipSubagentInitialization: true } : {}),
       });
     },
   });
@@ -129,6 +186,7 @@ export default function contribute(server: PluginServerContext) {
     backgroundJobs.dispose();
     await Promise.allSettled([
       subagents.dispose(),
+      modelImport.dispose(),
       ...inFlight,
       ...Array.from(connections, (connection) => connection.close()),
     ]);

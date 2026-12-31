@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { DEFAULT_STARTUP_TIMEOUT_SECONDS, DSH_SETTINGS, MAX_STARTUP_TIMEOUT_SECONDS, type DshSettingsValues } from "../shared/settings.js";
 import { DEFAULT_PROFILE } from "../shared/profile.js";
 import SubagentSettings from "./subagent-settings.js";
+import ModelImportSettings from "./model-import.js";
 import ProviderNameSettings from "./provider-name.js";
 import {
   agentTeamsDefaultChoice,
@@ -196,6 +197,7 @@ export default function DshSettingsScreen({ theme, host }: PluginSurfaceProps) {
           disabled={settings.saving}
         />
       </SettingsSection>
+      <ModelImportSettings key={`${host.id}:${revision}`} theme={theme} launchSaving={settings.saving} />
       <SubagentSettings theme={theme} launchRevision={revision} launchSaving={settings.saving} />
     </ScrollView>
   );

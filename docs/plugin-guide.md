@@ -91,7 +91,7 @@ git ls-remote --tags origin refs/tags/vX.Y.Z
 
 同时安装多个 DSH 插件时，可在本插件设置页打开「在 Provider 名称中显示插件作者」。开关默认关闭，开启后当前宿主显示 `DeepSeek Harness (Jecvay)`。如果宿主已为这个 Provider 配置其他名称，设置页保留该名称并禁用开关。
 
-默认启动 `dsh --profile paseo-dsh-direct`（`dsh` 的选择见下），使用 Daemon 可见的 DSH home（`$DSH_HOME`，未设置时为 `~/.dsh`）与凭证。默认 profile 的目录不存在或为空时，插件先执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它；目录非空但没有 `package.json` 时直接报错，不替换。早先版本创建的 `paseo` profile 仍是 web 模板组成、且没有已知其他适配器的 bridge 时继续沿用，不重建也不复制。模型路由、默认模型和权限预设写在该 profile 的 `cordis.patch.yml`。可在 Paseo 的 Settings → Plugins 中打开该插件的设置页（`dsh executable`、`dsh profile`，留空表示不设置）或启动 Daemon 的环境中设置；`PASEO_DSH_DIRECT_PROFILE`（旧名 `PASEO_DSH_PROFILE`，两者同时设置时新名优先）优先于设置页。设置页的改动对新会话生效，已运行的会话保留原来的 dsh。
+默认启动 `dsh --profile paseo-dsh-direct`，使用 Daemon 可见的 DSH home（`$DSH_HOME`，未设置时为 `~/.dsh`）与凭证。默认 profile 的目录不存在或为空时，插件执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config`。目录非空但缺少 `package.json` 时，插件报错并保留目录。模型路由、默认模型和权限预设保存在生效 profile 的 `cordis.patch.yml`。在 Paseo 的 **Settings → Plugins** 打开插件设置页可修改 `Executable` 和 `Profile`。留空使用默认值，同项环境变量优先。连接设置对新启动的桥接生效。
 
 | 环境变量 | 用途 |
 |---|---|
@@ -109,9 +109,16 @@ git ls-remote --tags origin refs/tags/vX.Y.Z
 
 ### 复用其它 profile 的第三方模型
 
-DSH 的模型路由与 provider 写在各 profile 自己的 `cordis.patch.yml`，profile 之间不会互相继承。插件只读取它启动的 profile，通常是 `paseo-dsh-direct`（或符合条件、继续沿用的旧 `paseo`）。DSH Desktop 的 provider 保存在它保留的 `desktop` profile，通常位于 `~/.dsh/profiles/desktop/cordis.patch.yml`（设置了 `DSH_HOME` 时在其下；Windows 默认主目录是 `%USERPROFILE%\.dsh`）。若从未运行过 Desktop，该文件可能不存在，可以直接在生效 profile 里配置 provider，或从其它已有 profile 合并。
+在 Paseo 的 **Settings → Plugins** 打开本插件设置页，在「从 DSH Desktop 导入」点击「预览」。导入仅支持与 Paseo Daemon 使用同一个 DSH home 的 Desktop 配置，源文件是该 home 下的 `profiles/desktop/cordis.patch.yml`。预览只读取源配置，默认不选任何项目。勾选需要的供应商或模型并确认，插件将选中项合并到生效 profile 的 `llm-pi-ai`。
 
-要让 Paseo 使用已有模型配置：
+- 供应商设置相同且双方都有显式模型列表时，按模型 ID 补充缺失项。同 ID 的模型配置不同时，需明确确认才会替换冲突模型。供应商级设置（如端点）不同，或一边使用内置目录、一边使用显式列表时，预览显示不能合并，保留目标供应商。新供应商若使用内置目录，按供应商整项导入。
+- Desktop 源文件、凭证存储、默认模型和权限均保留原样。导入沿用 `apiKeyEnv` 引用，预览只显示凭证可用状态。凭证缺失时仍可导入，先在 DSH 配置凭证，模型才会出现在 Paseo 的列表中。
+- 含动态表达式、字面密钥、请求头或带用户信息、查询参数、片段的 URL 的来源显示不可用。共享 home patch 覆盖 `llm-pi-ai`、目标配置含动态表达式，或其他 provider 行占用同一路由时，按预览提示处理。技术边界见[服务端架构](server-architecture.md#从-dsh-desktop-导入模型)。
+- 如果目标配置文件是符号链接，请直接编辑链接指向的文件。
+- 预览只显示端点的协议与主机，导入会保留原地址。如果供应商把密钥放在网址路径里，请在目标配置中手工设置该供应商。
+- 预览后源文件、目标 profile 或 home patch 有变动时，重新预览后再导入。导入时请先完成对配置文件的手工编辑。手工编辑器与脚本可能绕过 DSH 文件锁。写入成功后 Paseo 单独刷新模型列表，刷新失败时可只重试刷新。DSH 可能热加载配置，目标 `llm-pi-ai` 配置块内的注释可能丢失。
+
+**手动合并**。从其他 profile 复用模型时，可手工合并：
 
 1. 先确认 Paseo daemon 实际使用的 DSH home（其环境里的 `$DSH_HOME`，未设置时为 `~/.dsh`）以及当前生效的 profile：默认是 `paseo-dsh-direct`，沿用旧 `paseo` 时是 `paseo`，也可能是设置页 `Profile` 或 `PASEO_DSH_DIRECT_PROFILE` 指定的 profile。若该 profile 还不存在，注意插件只自动创建自己的默认 profile：自定义 profile 名要在 Daemon 的 `DSH_HOME` 下运行 `dsh --profile <profile> --from-default-profile web --dump-config`；`web` 这类官方内置 profile 运行一次 `dsh --profile web --dump-config` 即可初始化。然后把需要的条目（通常是 `llm-pi-ai` 的 provider 配置和 `agent-default-model`）从 Desktop 或其它 profile 合并进生效 profile 的 `cordis.patch.yml`，保留目标文件里已有的条目。不要整份覆盖目标文件，不要复制 profile 目录或 `package.json`，也不要复制 desktop/UI/CUA 专用行。同名 patch 条目会整体替换该行 `config`；目标文件已有 `llm-pi-ai` 时，把所有需要的 provider 合并进同一个 `providers` 映射。
 2. 在 DSH 模型设置页保存过的密钥位于同一 DSH home 下的 `.credentials.yaml`，该 home 中的 profile 可直接使用，不必再导出环境变量。如果 Desktop 与 Paseo daemon 使用不同的 DSH home，这个文件不共享：需要在 daemon 的 home 里也保存密钥，或让两边使用同一个 home。未存入该文件的 `apiKeyEnv` 引用会回退到环境变量（或 DSH home 下的 `.env`），须保证 Paseo daemon 环境可见。DSH 0.4 不再提供部分旧的内置模型，旧配置若报模型错误需要删除失效条目。
@@ -130,6 +137,8 @@ Provider 注册了 `command: ["dsh"]`，也可以在 Paseo 配置里覆盖，不
 Paseo 提供的会话环境变量传入该会话的 DSH 子进程。已有历史恢复优先保留原生模型、preset、思考和权限配置；恢复后可通过 Paseo 的会话配置主动调整。
 
 `DSH_SETTINGS_E2E=1 npx tsx --test server/subagent-settings.e2e.test.ts` 使用临时 DSH home 验证子代理模型设置与会话委派，不请求远端模型、不写真实 profile。测试后关闭全部桥接。
+
+`DSH_MODEL_IMPORT_E2E=1 npx tsx --test server/model-import.e2e.test.ts` 在临时 DSH home 中使用模拟 Desktop 配置和测试凭证，不调用远端模型。用 `PASEO_DSH_EXECUTABLE` 指定 dsh 0.4 可执行文件或其安装目录下的包装脚本。
 
 `npm run smoke:bridge` 构建桥接并验证真实 profile 的目录、历史读取和关闭，不调用模型；默认 profile 不存在时会先创建它，未配置子代理模型时会执行首次全选初始化。`npm run smoke:bridge -- --prompt` 额外创建测试会话、调用模型并恢复历史，会产生模型用量。
 

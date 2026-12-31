@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="773" viewBox="0 0 1200 773" role="img" aria-labelledby="title desc">
+  <title id="title">在 Paseo 选择性导入 DSH Desktop 模型 · #133</title>
+  <desc id="desc">Desktop 和 Paseo 各自保存模型。使用同一个 DSH 主目录时，在 Paseo 插件设置中预览、勾选并确认。写入当前插件配置后，在新会话中选择导入的模型。供应商配置不同则保留原有设置，模型配置不同需确认替换。0.4.3 候选尚未发布。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#537182"/></marker>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif; fill: #203043; }
+      .title { font-size: 36px; font-weight: 700; }
+      .section { font-size: 23px; font-weight: 700; }
+      .node { font-size: 24px; font-weight: 700; text-anchor: middle; }
+      .detail { font-size: 19px; fill: #42536a; }
+      .center { text-anchor: middle; }
+      .line { stroke: #537182; stroke-width: 3; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="1200" height="773" fill="#f6f7f9"/>
+  <text class="title" x="52" y="65">在 Paseo 选择性导入 DSH Desktop 模型</text>
+  <text class="detail" x="52" y="101">DSH Desktop 与 Paseo 使用同一个 DSH 主目录时，可以导入一次。</text>
+
+  <rect x="48" y="126" width="1104" height="126" rx="18" fill="#fff1eb"/>
+  <text class="section" x="75" y="166">为什么 Paseo 看不到已配好的模型？</text>
+  <text class="detail" x="75" y="202">Desktop 和 Paseo 各自使用独立的 profile。Paseo 只列出生效 profile 的模型。</text>
+
+  <text class="section" x="52" y="304">Paseo 插件设置 → 从 DSH Desktop 导入</text>
+  <g>
+    <rect x="48" y="329" width="245" height="132" rx="16" fill="#e8f5ef" stroke="#a1c5b9"/>
+    <text class="node" x="170" y="368">打开预览</text>
+    <text class="detail center" x="170" y="403">只读 Desktop 配置</text>
+    <text class="detail center" x="170" y="433">显示凭证可用状态</text>
+  </g>
+  <path class="line" d="M300 397 H320"/>
+  <g>
+    <rect x="329" y="329" width="245" height="132" rx="16" fill="#e8f5ef" stroke="#a1c5b9"/>
+    <text class="node" x="451" y="368">勾选并确认</text>
+    <text class="detail center" x="451" y="403">默认没有选中项</text>
+    <text class="detail center" x="451" y="433">模型冲突需确认替换</text>
+  </g>
+  <path class="line" d="M581 397 H601"/>
+  <g>
+    <rect x="610" y="329" width="245" height="132" rx="16" fill="#e8f5ef" stroke="#a1c5b9"/>
+    <text class="node" x="732" y="368">确认导入</text>
+    <text class="detail center" x="732" y="403">只写当前插件配置</text>
+    <text class="detail center" x="732" y="433">配置变动时重新预览</text>
+  </g>
+  <path class="line" d="M862 397 H882"/>
+  <g>
+    <rect x="891" y="329" width="261" height="132" rx="16" fill="#e8f5ef" stroke="#a1c5b9"/>
+    <text class="node" x="1021" y="368">在新会话里选用</text>
+    <text class="detail center" x="1021" y="403">列表显示导入的模型</text>
+    <text class="detail center" x="1021" y="433">已有会话保留原选择</text>
+  </g>
+
+  <rect x="48" y="492" width="1104" height="127" rx="16" fill="#fff" stroke="#c8d1dc"/>
+  <text class="section" x="75" y="532">预览会标出冲突和凭证状态</text>
+  <text class="detail" x="75" y="566">供应商设置不同时保留原条目。模型配置不同，需确认后才替换。</text>
+  <text class="detail" x="75" y="594">缺少凭证时，先在 DSH 配好凭证，再从 Paseo 选择模型。</text>
+
+  <text class="section" x="52" y="673">0.4.3 候选 · 尚未发布</text>
+  <text class="detail" x="52" y="710">隔离测试使用合成的 Desktop 配置。真实 Desktop 安装、桌面及手机界面待验证。</text>
+  <text class="detail" x="52" y="741">正式版本发布后，在运行 Paseo 的主机执行 paseo plugin update paseo-dsh-direct --yes。</text>
+</svg>

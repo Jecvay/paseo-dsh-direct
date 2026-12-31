@@ -1,4 +1,9 @@
 import type { SubagentSettingsSave, SubagentSettingsView } from "./subagent-settings.js";
+import type {
+  ModelImportApplyInput,
+  ModelImportApplyResult,
+  ModelImportPreview,
+} from "./model-import.js";
 
 /** The package-owned JSONL boundary. No DSH or Node runtime imports. */
 export const BRIDGE_PROTOCOL_VERSION = 1 as const;
@@ -241,6 +246,8 @@ export interface BridgeMethods {
   "bridge.initialize": { params: {}; result: BridgeInitializeResult };
   "subagent.settings.read": { params: {}; result: SubagentSettingsView };
   "subagent.settings.save": { params: SubagentSettingsSave; result: SubagentSettingsView };
+  "model-import.preview": { params: {}; result: ModelImportPreview };
+  "model-import.apply": { params: ModelImportApplyInput; result: ModelImportApplyResult };
   "session.list": {
     params: { cwd?: string; query?: string; limit?: number };
     result: { sessions: SessionSummary[] };

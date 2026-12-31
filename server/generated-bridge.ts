@@ -31,7 +31,7 @@ function createJsonlFramer(onFrame) {
 
 // server/dsh/bridge.ts
 import { createRequire } from "node:module";
-import { realpathSync } from "node:fs";
+import { realpathSync as realpathSync2 } from "node:fs";
 import { homedir } from "node:os";
 import { join as join2 } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -198,6 +198,694 @@ var SubagentSettings = class {
       throw new Error("Subagent settings changed; reload settings before saving");
     await this.mutate(snapshot, request.selection);
     return this.read();
+  }
+};
+
+// server/dsh/model-import.ts
+import { createHash as createHash2 } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+
+// shared/model-import-errors.ts
+var MODEL_IMPORT_ERRORS = {
+  stale: "model-import-stale",
+  conflict: "model-import-conflict",
+  invalid: "model-import-invalid",
+  failed: "model-import-failed"
+};
+function modelImportErrorMessage(code, detail) {
+  return \`\${MODEL_IMPORT_ERRORS[code]}: \${detail}\`;
+}
+
+// server/dsh/model-import.ts
+var NAMESPACE2 = "llm-pi-ai";
+var PROVIDER_ROW_NAME = "@deepseek-ai/dsh-llm-pi-ai/provider";
+var ADAPTER_ROW_NAME = "@deepseek-ai/dsh-llm-pi-ai";
+var REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var RECORD_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
+var SECRET_KEY_PATTERN = /^(?:api[_-]?key|apikey|secret|token|password|authorization|authToken|accessToken|clientSecret|cookie)$/i;
+var PROVIDER_CONFLICT = "The active profile already has this provider with different settings. Edit it directly to change its configuration.";
+var STALE_PREVIEW = modelImportErrorMessage(
+  "stale",
+  "The source or target configuration changed; reload the preview and review again."
+);
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+function record2(value) {
+  if (!isPlainObject(value)) throw new Error("Expected an object");
+  return value;
+}
+function canonical2(value) {
+  if (Array.isArray(value)) return value.map(canonical2);
+  if (isPlainObject(value))
+    return Object.fromEntries(
+      Object.entries(value).filter(([, child]) => child !== void 0).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, child]) => [key, canonical2(child)])
+    );
+  return value;
+}
+function withoutModels(config) {
+  const copy = { ...config };
+  delete copy.models;
+  return copy;
+}
+function endpointOrigin(value) {
+  if (typeof value !== "string" || !/^https?:\\/\\/[^/@]+(?:\\/|$)/i.test(value) || /[?#\\s\\\\]/.test(value)) return void 0;
+  try {
+    const url = new URL(value);
+    const segments = decodeURIComponent(url.pathname).split("/").filter(Boolean);
+    if (segments.some((segment, index) => /^(?:sk-(?:[\\w-]{12,})|gh[pousr]_[\\w]{16,}|eyJ[\\w.-]{24,})$/i.test(segment) || index < segments.length - 1 && /^(?:api[-_]?key|access[-_]?token|secret|password)$/i.test(segment))) {
+      return void 0;
+    }
+    return url.origin;
+  } catch {
+    return void 0;
+  }
+}
+function configIssue(value, source, ancestors = /* @__PURE__ */ new Set()) {
+  if (!Array.isArray(value) && !isPlainObject(value)) return void 0;
+  if (ancestors.has(value)) return "Model configuration contains a circular YAML alias.";
+  ancestors.add(value);
+  if (!Array.isArray(value) && typeof value.__jsExpr === "string") {
+    return "Model configuration uses a dynamic expression. Edit the profile directly.";
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (source && child !== void 0) {
+      if (SECRET_KEY_PATTERN.test(key) && child !== null && child !== "") {
+        return "Provider configuration contains a literal credential. Use a credential reference in DSH Desktop.";
+      }
+      if (key === "headers" && (!isPlainObject(child) || Object.keys(child).length > 0)) {
+        return "Provider configuration contains custom headers. Configure the provider directly.";
+      }
+      if (key === "baseURL" && !endpointOrigin(child)) {
+        return "The provider endpoint must use HTTP or HTTPS without user information, a query, or a fragment.";
+      }
+    }
+    const issue = configIssue(child, source, ancestors);
+    if (issue) return issue;
+  }
+  ancestors.delete(value);
+  return void 0;
+}
+function parsePatch(parseEntryYaml, file) {
+  if (file.problem) throw new Error("Unreadable patch");
+  if (!file.exists) return [];
+  const parsed = parseEntryYaml(file.text ?? "");
+  if (!Array.isArray(parsed) || !parsed.every(isPlainObject)) throw new Error("Invalid patch list");
+  return parsed;
+}
+function adapterOverride(item) {
+  return item.id === NAMESPACE2 && item.insert === void 0 && (!item.name || item.name === ADAPTER_ROW_NAME);
+}
+function providerRoute(config) {
+  return isPlainObject(config) && typeof config.provider === "string" && config.provider.trim() ? config.provider : void 0;
+}
+function collectPatchRows(patches) {
+  let insertedAdapter = false;
+  const rows = [];
+  const byId = /* @__PURE__ */ new Map();
+  const visited = /* @__PURE__ */ new Set();
+  const visit = (list, nested) => {
+    if (visited.has(list)) throw new Error("Ambiguous patch rows");
+    visited.add(list);
+    for (const row of list) {
+      if (!isPlainObject(row)) throw new Error("Invalid inserted row");
+      if (row.id === NAMESPACE2 || row.name === ADAPTER_ROW_NAME) insertedAdapter = true;
+      if (row.name === PROVIDER_ROW_NAME) {
+        const options = { ...row };
+        rows.push({ options, nested });
+        if (typeof row.id === "string") {
+          if (byId.has(row.id)) throw new Error("Ambiguous provider row ID");
+          byId.set(row.id, options);
+        }
+      }
+      if (row.group && Array.isArray(row.config)) visit(row.config, true);
+    }
+    visited.delete(list);
+  };
+  for (const item of patches) {
+    if (Array.isArray(item.insert)) {
+      visit(item.insert, Boolean(item.id));
+      continue;
+    }
+    if (Array.isArray(item.config)) visit(item.config, true);
+    const row = typeof item.id === "string" ? byId.get(item.id) : void 0;
+    if (!row || item.name && item.name !== row.name) continue;
+    if (Object.hasOwn(item, "config")) row.config = item.config;
+    if (Object.hasOwn(item, "disabled")) row.disabled = item.disabled;
+  }
+  return { insertedAdapter, rows };
+}
+function collectSourceProviders(patches) {
+  const { insertedAdapter, rows } = collectPatchRows(patches);
+  if (insertedAdapter) throw new Error("Ambiguous model adapter declaration");
+  let config;
+  let disabled;
+  for (const item of patches) {
+    if (!adapterOverride(item)) continue;
+    if (Object.hasOwn(item, "config")) config = item.config;
+    if (Object.hasOwn(item, "disabled")) disabled = item.disabled;
+  }
+  if (disabled === true) return [];
+  if (disabled !== void 0 && disabled !== null && disabled !== false) {
+    throw new Error("The source model adapter uses a dynamic activation setting");
+  }
+  const providers = /* @__PURE__ */ new Map();
+  if (config !== void 0 && config !== null) {
+    const selected = record2(config).providers;
+    if (selected !== void 0) {
+      for (const [id, profile] of Object.entries(record2(selected))) {
+        if (!id.trim()) throw new Error("Invalid provider id");
+        providers.set(id, { id, config: profile });
+      }
+    }
+  }
+  const ambiguousRoutes = /* @__PURE__ */ new Map();
+  for (const { options, nested } of rows) {
+    if (options.disabled === true) continue;
+    const id = providerRoute(options.config);
+    if (!id || !isPlainObject(options.config)) throw new Error("Unknown route in the Desktop profile");
+    if (nested || options.disabled !== void 0 && options.disabled !== null && options.disabled !== false) {
+      ambiguousRoutes.set(id, "The Desktop provider row depends on dynamic or nested configuration. Configure it directly.");
+    }
+    const profile = { ...options.config };
+    delete profile.provider;
+    providers.set(id, { id, config: profile });
+  }
+  for (const [id, reason] of ambiguousRoutes) {
+    providers.set(id, { id, config: void 0, reason });
+  }
+  return [...providers.values()];
+}
+function readTextFile(file) {
+  let bytes;
+  try {
+    const info = statSync(file);
+    if (!info.isFile()) return { exists: false, hash: "unreadable", problem: "unreadable" };
+    bytes = readFileSync(file);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return { exists: false, hash: "missing" };
+    }
+    return { exists: false, hash: "unreadable", problem: "unreadable" };
+  }
+  const hash = createHash2("sha256").update(bytes).digest("hex");
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return { exists: true, hash, text };
+  } catch {
+    return { exists: true, hash, problem: "encoding" };
+  }
+}
+function sameFile(sourcePath, targetPath) {
+  if (path.resolve(sourcePath) === path.resolve(targetPath)) return true;
+  const source = statSync(sourcePath, { throwIfNoEntry: false });
+  const target = statSync(targetPath, { throwIfNoEntry: false });
+  if (source && target) return source.dev === target.dev && source.ino === target.ino;
+  if (!source) return false;
+  const parent = realpathSync(path.dirname(targetPath));
+  return path.join(parent, path.basename(targetPath)) === realpathSync(sourcePath);
+}
+function patchesMatch(snapshot) {
+  try {
+    return !lstatSync(snapshot.targetPath, { throwIfNoEntry: false })?.isSymbolicLink() && readTextFile(snapshot.sourcePath).hash === snapshot.sourceHash && readTextFile(snapshot.targetPath).hash === snapshot.targetHash && readTextFile(snapshot.homePath).hash === snapshot.homeHash && !sameFile(snapshot.sourcePath, snapshot.targetPath) && !sameFile(snapshot.homePath, snapshot.targetPath);
+  } catch {
+    return false;
+  }
+}
+function targetModelsOf(target) {
+  const raw = target.models;
+  if (!Array.isArray(raw)) return void 0;
+  const byId = /* @__PURE__ */ new Map();
+  for (const entry of raw) {
+    if (!isPlainObject(entry) || typeof entry.id !== "string" || !entry.id.trim() || byId.has(entry.id)) {
+      return void 0;
+    }
+    byId.set(entry.id, entry);
+  }
+  return byId;
+}
+function validateSourceProvider({ id, config, reason }, shadowRoutes) {
+  if (shadowRoutes.has(id)) {
+    return {
+      id,
+      reason: "The active profile already uses this provider route in another adapter or provider row. Edit it directly."
+    };
+  }
+  if (reason) return { id, reason };
+  if (!isPlainObject(config)) return { id, reason: "Provider configuration is not a plain mapping." };
+  const issue = configIssue(config, true);
+  if (issue) return { id, reason: issue };
+  if (config.apiKeyEnv !== void 0 && (typeof config.apiKeyEnv !== "string" || !REF_PATTERN.test(config.apiKeyEnv))) {
+    return { id, reason: "Provider credential reference is invalid; fix it in DSH Desktop first." };
+  }
+  if (config.displayName !== void 0 && (typeof config.displayName !== "string" || config.displayName.trim().length === 0)) {
+    return { id, reason: "Provider display name is invalid." };
+  }
+  if (config.api !== void 0 && (typeof config.api !== "string" || config.api.trim().length === 0)) {
+    return { id, reason: "Provider protocol is invalid." };
+  }
+  let catalog = true;
+  const models = [];
+  if (config.models !== void 0) {
+    if (!Array.isArray(config.models)) return { id, reason: "Provider model list is invalid." };
+    if (config.models.length > 0) {
+      catalog = false;
+      const seen = /* @__PURE__ */ new Set();
+      for (const entry of config.models) {
+        if (!isPlainObject(entry) || typeof entry.id !== "string" || !entry.id.trim()) {
+          return { id, reason: "Provider model list is invalid." };
+        }
+        if (entry.name !== void 0 && typeof entry.name !== "string") {
+          return { id, reason: "Provider model list is invalid." };
+        }
+        if (seen.has(entry.id)) return { id, reason: "Provider model list is invalid." };
+        seen.add(entry.id);
+        models.push({
+          id: entry.id,
+          name: typeof entry.name === "string" && entry.name.trim().length > 0 ? entry.name : entry.id,
+          config: entry
+        });
+      }
+    }
+  }
+  const api = typeof config.api === "string" ? config.api : void 0;
+  const endpoint = endpointOrigin(config.baseURL);
+  const extraFields = Object.keys(config).filter((key) => !["apiKeyEnv", "displayName", "api", "baseURL", "models"].includes(key)).sort();
+  return {
+    id,
+    valid: {
+      id,
+      name: typeof config.displayName === "string" && config.displayName.trim().length > 0 ? config.displayName : id,
+      config,
+      catalog,
+      models,
+      ...api ? { api } : {},
+      ...endpoint ? { endpoint } : {},
+      extraFields
+    }
+  };
+}
+function relationOf(source, target) {
+  if (target === void 0) {
+    return {
+      status: "new",
+      models: source.models.map((model) => ({ id: model.id, name: model.name, status: "new" }))
+    };
+  }
+  const providerConflict = { status: "unsupported", conflict: "provider", models: [] };
+  if (!isPlainObject(target) || !isDeepStrictEqual(canonical2(withoutModels(source.config)), canonical2(withoutModels(target)))) {
+    return providerConflict;
+  }
+  const targetModels = targetModelsOf(target);
+  if (source.catalog) {
+    return target.models === void 0 || targetModels?.size === 0 ? { status: "imported", models: [] } : providerConflict;
+  }
+  if (!targetModels?.size) return providerConflict;
+  const statuses = source.models.map((model) => {
+    const existing = targetModels.get(model.id);
+    return {
+      id: model.id,
+      name: model.name,
+      status: existing === void 0 ? "new" : isDeepStrictEqual(existing, model.config) ? "same" : "conflict"
+    };
+  });
+  if (statuses.some((model) => model.status === "conflict")) {
+    return { status: "conflict", conflict: "model", models: statuses };
+  }
+  if (statuses.some((model) => model.status === "new")) return { status: "update", models: statuses };
+  return { status: "imported", models: statuses };
+}
+function parseSelection(value) {
+  if (!Array.isArray(value)) {
+    throw new Error(modelImportErrorMessage("invalid", "The import selection is invalid."));
+  }
+  const seen = /* @__PURE__ */ new Set();
+  return value.map((raw) => {
+    if (!isPlainObject(raw) || typeof raw.id !== "string" || raw.id.trim().length === 0) {
+      throw new Error(modelImportErrorMessage("invalid", "The import selection is invalid."));
+    }
+    if (seen.has(raw.id)) {
+      throw new Error(modelImportErrorMessage("invalid", "A provider may only be selected once."));
+    }
+    seen.add(raw.id);
+    if (raw.models !== void 0) {
+      if (!Array.isArray(raw.models) || raw.models.some((model) => typeof model !== "string" || model.trim().length === 0)) {
+        throw new Error(modelImportErrorMessage("invalid", "The import selection is invalid."));
+      }
+    }
+    if (raw.overwrite !== void 0 && typeof raw.overwrite !== "boolean") {
+      throw new Error(modelImportErrorMessage("invalid", "The import selection is invalid."));
+    }
+    return {
+      id: raw.id,
+      ...raw.models !== void 0 ? { models: raw.models } : {},
+      ...raw.overwrite === true ? { overwrite: true } : {}
+    };
+  });
+}
+function occupiedRoutes(llm, rawProviders) {
+  const otherRoutes = /* @__PURE__ */ new Set();
+  const ownRoutes = /* @__PURE__ */ new Set();
+  for (const { provider, settingsNs, settingsPath } of llm.listConfigurableProviders?.() ?? []) {
+    if (settingsNs === NAMESPACE2 && isDeepStrictEqual(settingsPath, ["providers", provider])) ownRoutes.add(provider);
+    else otherRoutes.add(provider);
+  }
+  for (const { id } of llm.listProviders()) {
+    if (!Object.hasOwn(rawProviders, id) || !ownRoutes.has(id)) otherRoutes.add(id);
+  }
+  return otherRoutes;
+}
+var ModelImport = class {
+  constructor(ctx, profile, options = {}) {
+    this.ctx = ctx;
+    this.profile = profile;
+    this.options = options;
+  }
+  readContext() {
+    let editor;
+    let profile;
+    let llm;
+    try {
+      editor = this.ctx.get("configEditor");
+      profile = this.ctx.get("profileContext");
+      llm = this.ctx.get("llm");
+    } catch {
+      return { ok: false, reason: "This DSH profile does not provide writable model provider settings." };
+    }
+    if (typeof editor?.edit !== "function" || typeof editor.configuration !== "function" || typeof profile?.home !== "string" || typeof profile.patchPath !== "string" || typeof llm?.listProviders !== "function") {
+      return { ok: false, reason: "This DSH profile does not provide writable model provider settings." };
+    }
+    const parseEntryYaml = this.options.parseEntryYaml;
+    if (!parseEntryYaml) {
+      return {
+        ok: false,
+        reason: "This DSH version does not expose its configuration parser for DSH Desktop imports."
+      };
+    }
+    const sourcePath = path.join(profile.home, "profiles", "desktop", "cordis.patch.yml");
+    const homePath = path.join(profile.home, "cordis.patch.yml");
+    const targetPath = profile.patchPath;
+    const targetFile2 = readTextFile(targetPath);
+    let targetInfo;
+    try {
+      targetInfo = collectPatchRows(parsePatch(parseEntryYaml, targetFile2));
+    } catch {
+      return { ok: false, reason: "The active profile configuration could not be read safely." };
+    }
+    if (targetInfo.insertedAdapter) {
+      return {
+        ok: false,
+        reason: "The active profile defines its own llm-pi-ai plugin row; edit it directly instead."
+      };
+    }
+    const homeFile = readTextFile(homePath);
+    let homeInfo;
+    try {
+      const patches2 = parsePatch(parseEntryYaml, homeFile);
+      homeInfo = collectPatchRows(patches2);
+      if (homeInfo.insertedAdapter || patches2.some((item) => adapterOverride(item) && Object.hasOwn(item, "config")) || sameFile(homePath, targetPath)) {
+        return {
+          ok: false,
+          reason: "The shared DSH home patch overrides the llm-pi-ai configuration or points to the active profile. Edit it directly."
+        };
+      }
+    } catch {
+      return { ok: false, reason: "The shared DSH home configuration could not be read safely." };
+    }
+    const sourceFile = readTextFile(sourcePath);
+    try {
+      if (sameFile(sourcePath, targetPath)) {
+        return {
+          ok: false,
+          reason: "The DSH Desktop profile points to the active profile configuration; import is unavailable."
+        };
+      }
+      if (lstatSync(targetPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        return { ok: false, reason: "The active profile configuration is a symbolic link. Edit its target directly." };
+      }
+    } catch {
+      return { ok: false, reason: "The Desktop and active profile configuration paths could not be checked safely." };
+    }
+    let sourceAvailable = false;
+    let sourceReason;
+    let rawProviders = [];
+    if (!sourceFile.exists) {
+      sourceReason = sourceFile.problem === "unreadable" ? "The DSH Desktop profile configuration could not be read." : "No DSH Desktop profile configuration was found in this DSH home.";
+    } else if (sourceFile.problem === "encoding") {
+      sourceReason = "The DSH Desktop profile configuration is not valid UTF-8.";
+    } else {
+      try {
+        rawProviders = collectSourceProviders(parsePatch(parseEntryYaml, sourceFile));
+        sourceAvailable = true;
+      } catch {
+        sourceReason = "The DSH Desktop profile configuration could not be read safely.";
+      }
+    }
+    let rows;
+    try {
+      rows = editor.configuration();
+    } catch {
+      return { ok: false, reason: "The active profile configuration could not be read." };
+    }
+    const adapters = rows.filter(({ entry: entry2 }) => entry2.options.id === NAMESPACE2 || entry2.options.name === ADAPTER_ROW_NAME);
+    const adapter = adapters[0];
+    if (adapters.length !== 1 || !adapter || adapter.inserted || adapter.entry.options.disabled || adapter.entry.options.id !== NAMESPACE2 || adapter.entry.options.name !== ADAPTER_ROW_NAME) {
+      return { ok: false, reason: "This DSH profile does not provide writable model provider settings." };
+    }
+    const { entry } = adapter;
+    const raw = structuredClone(entry.options.config ?? {});
+    if (!isPlainObject(raw)) {
+      return { ok: false, reason: "The active profile's model configuration could not be read safely." };
+    }
+    const issue = configIssue(raw, false);
+    if (issue) return { ok: false, reason: issue };
+    const targetProviders = raw.providers === void 0 ? {} : raw.providers;
+    if (!isPlainObject(targetProviders)) {
+      return { ok: false, reason: "The active profile's model configuration could not be read safely." };
+    }
+    let occupied;
+    try {
+      occupied = occupiedRoutes(llm, targetProviders);
+    } catch {
+      return { ok: false, reason: "The active DSH model routes could not be read safely." };
+    }
+    const shadowRoutes = new Set(occupied);
+    for (const { options } of [...targetInfo.rows, ...homeInfo.rows, ...rows.map(({ entry: entry2 }) => ({ options: entry2.options }))]) {
+      if (options.name !== PROVIDER_ROW_NAME || options.disabled === true) continue;
+      const route = providerRoute(options.config);
+      if (!route) return { ok: false, reason: "The active profile has a provider row with an unknown route." };
+      shadowRoutes.add(route);
+    }
+    const providers = rawProviders.map(
+      (provider) => validateSourceProvider(provider, shadowRoutes)
+    );
+    const patches = {
+      sourcePath,
+      targetPath,
+      homePath,
+      sourceHash: sourceFile.hash,
+      targetHash: targetFile2.hash,
+      homeHash: homeFile.hash
+    };
+    const revision = createHash2("sha256").update(JSON.stringify(canonical2({ profile: this.profile, patches, raw, shadowRoutes: [...shadowRoutes].sort() }))).digest("hex");
+    return {
+      ok: true,
+      ctx: {
+        editor,
+        entry,
+        llm,
+        patches,
+        occupiedRoutes: occupied,
+        raw,
+        rawProviders: targetProviders,
+        providers,
+        sourceAvailable,
+        ...sourceReason ? { sourceReason } : {},
+        revision
+      }
+    };
+  }
+  async credentialFor(source) {
+    try {
+      const credentials = this.ctx.get("credentials");
+      if (typeof source.config.apiKeyEnv === "string") {
+        const configured = (await credentials?.describe?.(source.config.apiKeyEnv))?.configured;
+        return { status: configured === true ? "configured" : configured === false ? "missing" : "unknown" };
+      }
+      if (RECORD_ID_PATTERN.test(source.id)) {
+        const configured = (await credentials?.describeRecord?.(\`\${NAMESPACE2}/\${source.id}\`))?.configured;
+        return { status: configured === true ? "stored-login" : configured === false ? "none" : "unknown" };
+      }
+      return { status: "none" };
+    } catch {
+      return { status: "unknown" };
+    }
+  }
+  async buildProviderPreviews(ctx) {
+    const previews = [];
+    for (const entry of ctx.providers) {
+      if (!entry.valid) {
+        previews.push({
+          id: entry.id,
+          name: entry.id,
+          hasCatalogModels: false,
+          credential: { status: "none" },
+          status: "unsupported",
+          reason: entry.reason ?? "This provider cannot be imported.",
+          models: [],
+          extraFields: []
+        });
+        continue;
+      }
+      const source = entry.valid;
+      const relation = relationOf(
+        source,
+        Object.hasOwn(ctx.rawProviders, entry.id) ? ctx.rawProviders[entry.id] : void 0
+      );
+      previews.push({
+        id: entry.id,
+        name: source.name,
+        ...source.api ? { api: source.api } : {},
+        ...source.endpoint ? { endpoint: source.endpoint } : {},
+        hasCatalogModels: source.catalog,
+        credential: relation.conflict === "provider" ? { status: "none" } : await this.credentialFor(source),
+        status: relation.status,
+        ...relation.conflict ? { conflict: relation.conflict } : {},
+        ...relation.conflict === "provider" ? { reason: PROVIDER_CONFLICT } : {},
+        models: relation.models,
+        extraFields: source.extraFields
+      });
+    }
+    return previews;
+  }
+  async preview() {
+    const result = this.readContext();
+    if (!result.ok) {
+      return {
+        supported: false,
+        reason: result.reason,
+        profile: this.profile,
+        sourceAvailable: false,
+        providers: [],
+        revision: ""
+      };
+    }
+    const ctx = result.ctx;
+    return {
+      supported: true,
+      profile: this.profile,
+      sourceAvailable: ctx.sourceAvailable,
+      ...ctx.sourceReason ? { sourceReason: ctx.sourceReason } : {},
+      providers: await this.buildProviderPreviews(ctx),
+      revision: ctx.revision
+    };
+  }
+  async apply(input) {
+    const request = record2(input);
+    if (request.profile !== this.profile) {
+      throw new Error(
+        modelImportErrorMessage("stale", "This preview belongs to another DSH profile; reload the preview and try again.")
+      );
+    }
+    if (typeof request.revision !== "string" || request.revision.length === 0) {
+      throw new Error(modelImportErrorMessage("invalid", "The import preview is missing a revision."));
+    }
+    const selection2 = parseSelection(request.selection);
+    if (selection2.length === 0) {
+      throw new Error(modelImportErrorMessage("invalid", "Select at least one provider or model to import."));
+    }
+    const result = this.readContext();
+    if (!result.ok || request.revision !== result.ctx.revision) throw new Error(STALE_PREVIEW);
+    const ctx = result.ctx;
+    const providers = new Map(Object.entries(ctx.rawProviders));
+    let addedProviders = 0;
+    let updatedProviders = 0;
+    let addedModels = 0;
+    let replacedModels = 0;
+    for (const item of selection2) {
+      const entry = ctx.providers.find((candidate) => candidate.id === item.id);
+      if (!entry) {
+        throw new Error(modelImportErrorMessage("invalid", "The selection contains an unknown provider."));
+      }
+      if (!entry.valid) {
+        throw new Error(modelImportErrorMessage("invalid", "The selection contains a provider that cannot be imported."));
+      }
+      const source = entry.valid;
+      const target = providers.get(item.id);
+      const relation = relationOf(source, target);
+      if (relation.conflict === "provider") {
+        throw new Error(modelImportErrorMessage("conflict", PROVIDER_CONFLICT));
+      }
+      let selectedModels = [];
+      if (source.catalog) {
+        if (item.models !== void 0) {
+          throw new Error(modelImportErrorMessage("invalid", "Catalog providers are imported as a whole."));
+        }
+      } else {
+        if (!item.models || item.models.length === 0) {
+          throw new Error(modelImportErrorMessage("invalid", "Select at least one model for an explicit provider."));
+        }
+        const selected = new Set(item.models);
+        if (selected.size !== item.models.length) {
+          throw new Error(modelImportErrorMessage("invalid", "A model may only be selected once."));
+        }
+        selectedModels = source.models.filter((model) => selected.has(model.id));
+        if (selectedModels.length !== selected.size) {
+          throw new Error(modelImportErrorMessage("invalid", "The selection contains an unknown model."));
+        }
+      }
+      if (relation.status === "imported") continue;
+      if (target === void 0) {
+        const config = source.catalog ? source.config : { ...source.config, models: selectedModels.map((model) => model.config) };
+        providers.set(item.id, config);
+        addedProviders++;
+        addedModels += selectedModels.length;
+        continue;
+      }
+      const targetConfig = record2(target);
+      const models = targetModelsOf(targetConfig);
+      let updated = false;
+      for (const model of selectedModels) {
+        const existing = models.get(model.id);
+        if (existing && isDeepStrictEqual(existing, model.config)) continue;
+        if (existing && !item.overwrite) {
+          throw new Error(
+            modelImportErrorMessage("conflict", "An existing model has different settings; confirm overwrite to replace it.")
+          );
+        }
+        models.set(model.id, model.config);
+        if (existing) replacedModels++;
+        else addedModels++;
+        updated = true;
+      }
+      if (updated) {
+        providers.set(item.id, { ...targetConfig, models: [...models.values()] });
+        updatedProviders++;
+      }
+    }
+    if (addedProviders + updatedProviders === 0) {
+      return { changed: false, addedProviders: 0, updatedProviders: 0, addedModels: 0, replacedModels: 0 };
+    }
+    const stale = new Error(STALE_PREVIEW);
+    try {
+      await ctx.editor.edit(ctx.entry, (current) => {
+        if (!patchesMatch(ctx.patches) || !isDeepStrictEqual(current, ctx.raw) || !isDeepStrictEqual(occupiedRoutes(ctx.llm, ctx.rawProviders), ctx.occupiedRoutes)) throw stale;
+        return structuredClone({ ...current, providers: Object.fromEntries(providers) });
+      });
+    } catch (error) {
+      if (error === stale || !patchesMatch(ctx.patches)) throw stale;
+      throw new Error(
+        modelImportErrorMessage(
+          "failed",
+          "Writing the active DSH profile failed; the original configuration was kept. Reload the preview and check the provider settings."
+        )
+      );
+    }
+    return { changed: true, addedProviders, updatedProviders, addedModels, replacedModels };
   }
 };
 
@@ -396,7 +1084,7 @@ function slashLine(name2, args) {
 var DEFAULT_PROFILE = "paseo-dsh-direct";
 
 // server/dsh/tool-images.ts
-import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createHash as createHash3, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, stat, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 var EXTENSIONS = {
@@ -419,12 +1107,12 @@ function imageBlocksOf(message) {
     if (block.type !== "image") return;
     const attachment = block.attachment;
     if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) return;
-    const record3 = attachment;
-    const attachmentId = typeof record3.attachmentId === "string" ? record3.attachmentId : "";
-    const mediaType = typeof record3.mediaType === "string" ? record3.mediaType : "";
-    const bytes = typeof record3.bytes === "number" ? record3.bytes : -1;
-    const width = typeof record3.width === "number" ? record3.width : -1;
-    const height = typeof record3.height === "number" ? record3.height : -1;
+    const record4 = attachment;
+    const attachmentId = typeof record4.attachmentId === "string" ? record4.attachmentId : "";
+    const mediaType = typeof record4.mediaType === "string" ? record4.mediaType : "";
+    const bytes = typeof record4.bytes === "number" ? record4.bytes : -1;
+    const width = typeof record4.width === "number" ? record4.width : -1;
+    const height = typeof record4.height === "number" ? record4.height : -1;
     if (!SHA256_HEX.test(attachmentId)) return;
     if (!Object.hasOwn(EXTENSIONS, mediaType)) return;
     if (![bytes, width, height].every((value) => Number.isSafeInteger(value) && value > 0)) return;
@@ -436,7 +1124,7 @@ function imageBlocksOf(message) {
         bytes,
         width,
         height,
-        ...typeof record3.name === "string" ? { name: record3.name } : {}
+        ...typeof record4.name === "string" ? { name: record4.name } : {}
       }
     });
   });
@@ -447,34 +1135,34 @@ function targetFile(dir, ref) {
   const digest = match[1];
   return { path: join(dir, \`\${digest}.\${EXTENSIONS[ref.mediaType]}\`), digest };
 }
-async function hasValidCachedImage(path, ref, expectedDigest) {
+async function hasValidCachedImage(path2, ref, expectedDigest) {
   try {
-    const existing = await stat(path);
+    const existing = await stat(path2);
     if (!existing.isFile() || existing.size !== ref.bytes) return false;
-    const data = await readFile(path);
+    const data = await readFile(path2);
     if (data.byteLength !== ref.bytes) return false;
-    return createHash2("sha256").update(data).digest("hex") === expectedDigest;
+    return createHash3("sha256").update(data).digest("hex") === expectedDigest;
   } catch {
     return false;
   }
 }
 function materialize(ctx, dir, ref) {
-  const { path, digest } = targetFile(dir, ref);
+  const { path: path2, digest } = targetFile(dir, ref);
   let inflight = inflightImages.get(ctx);
   if (!inflight) {
     inflight = /* @__PURE__ */ new Map();
     inflightImages.set(ctx, inflight);
   }
-  const key = JSON.stringify([path, ref.bytes, ref.width, ref.height]);
+  const key = JSON.stringify([path2, ref.bytes, ref.width, ref.height]);
   const existing = inflight.get(key);
   if (existing) return existing;
-  const pending = materializeFile(ctx, dir, path, digest, ref).finally(() => inflight.delete(key));
+  const pending = materializeFile(ctx, dir, path2, digest, ref).finally(() => inflight.delete(key));
   inflight.set(key, pending);
   return pending;
 }
-async function materializeFile(ctx, dir, path, digest, ref) {
-  if (await hasValidCachedImage(path, ref, digest)) {
-    return { status: "ready", path };
+async function materializeFile(ctx, dir, path2, digest, ref) {
+  if (await hasValidCachedImage(path2, ref, digest)) {
+    return { status: "ready", path: path2 };
   }
   const service = ctx.get("attachments");
   if (service === void 0 || typeof service.readImage !== "function")
@@ -489,12 +1177,12 @@ async function materializeFile(ctx, dir, path, digest, ref) {
       message: "Attachment read failed"
     };
   }
-  const temporary = \`\${path}.\${process.pid}.\${randomUUID()}.tmp\`;
+  const temporary = \`\${path2}.\${process.pid}.\${randomUUID()}.tmp\`;
   try {
     await mkdir(dir, { recursive: true, mode: 448 });
     await writeFile(temporary, stored.data, { mode: 384 });
-    await rename(temporary, path);
-    return { status: "ready", path };
+    await rename(temporary, path2);
+    return { status: "ready", path: path2 };
   } catch {
     await unlink(temporary).catch(() => void 0);
     return {
@@ -536,11 +1224,11 @@ function nonempty(value, field) {
     throw new Error(\`\${field} must be a nonempty string\`);
   return value;
 }
-function record2(value) {
+function record3(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 function selection(input) {
-  const value = record2(input);
+  const value = record3(input);
   if (typeof value.provider !== "string" || !value.provider || typeof value.model !== "string" || !value.model)
     return;
   return {
@@ -595,13 +1283,16 @@ var BRIDGE_JOB_STATUSES = /* @__PURE__ */ new Set([
   "failed"
 ]);
 var BridgeService = class {
-  constructor(ctx, notify, imagesDir, profile = DEFAULT_PROFILE, helpers, mcpServers) {
+  constructor(ctx, notify, imagesDir, profile = DEFAULT_PROFILE, helpers, mcpServers, options = {}) {
     this.ctx = ctx;
     this.notify = notify;
     this.imagesDir = imagesDir;
     this.profile = profile;
     this.helpers = helpers;
     this.subagentSettings = new SubagentSettings(ctx, profile);
+    this.modelImport = new ModelImport(ctx, profile, { parseEntryYaml: options.parseEntryYaml });
+    this.lightweight = options.lightweight === true;
+    this.skipSubagentInitialization = options.skipSubagentInitialization === true;
     this.subscriptions.push(
       ctx.on("session/created", (session) => {
         if (session.header.parentSession && session.header.origin !== "side") {
@@ -660,7 +1351,7 @@ var BridgeService = class {
             if (rootId) this.scheduleJobsRefresh(rootId);
           }
         }
-        const steerClientMessageId = event.type === "user/message" ? this.takeSteerCorrelation(sessionId, record2(event.data).id) : void 0;
+        const steerClientMessageId = event.type === "user/message" ? this.takeSteerCorrelation(sessionId, record3(event.data).id) : void 0;
         if (event.type === "turn/end") this.publishUsage(session);
         if (event.type !== "tool/result") {
           notify("session.event", {
@@ -832,6 +1523,9 @@ var BridgeService = class {
   catalogDefault;
   subagentSettings;
   subagentSettingsInitializationError;
+  modelImport;
+  lightweight;
+  skipSubagentInitialization;
   subagentRuns = new SubagentRunTracker();
   /**
    * Fold the harness's token projections into one plain usage reading.
@@ -1282,29 +1976,31 @@ var BridgeService = class {
       throw new Error("Bridge is shutting down");
     if (!input || typeof input !== "object" || Array.isArray(input))
       throw new Error("Method params must be an object");
-    const params = record2(input);
+    const params = record3(input);
     let result;
     switch (method) {
       case "bridge.initialize": {
         const missing = missingHostSurface(this.ctx);
-        if (missing.length > 0) {
+        if (missing.length > 0 || this.lightweight) {
           result = { protocolVersion: 1, profile: this.profile, capabilities: {
             stream: true,
             approvals: false,
             questions: false,
             history: true,
             cancel: true
-          }, catalog: { models: [], presets: [] }, missing };
+          }, catalog: { models: [], presets: [] }, ...missing.length ? { missing } : {} };
           break;
         }
-        try {
-          await this.subagentSettings.initialize();
-          this.subagentSettingsInitializationError = void 0;
-        } catch (error) {
-          this.subagentSettingsInitializationError = new Error(
-            \`Subagent settings initialization failed: \${error instanceof Error ? error.message : String(error)}\`
-          );
-          console.error(this.subagentSettingsInitializationError.message);
+        if (!this.skipSubagentInitialization) {
+          try {
+            await this.subagentSettings.initialize();
+            this.subagentSettingsInitializationError = void 0;
+          } catch (error) {
+            this.subagentSettingsInitializationError = new Error(
+              \`Subagent settings initialization failed: \${error instanceof Error ? error.message : String(error)}\`
+            );
+            console.error(this.subagentSettingsInitializationError.message);
+          }
         }
         result = {
           protocolVersion: 1,
@@ -1328,6 +2024,12 @@ var BridgeService = class {
       case "subagent.settings.save":
         result = await this.subagentSettings.save(params);
         this.subagentSettingsInitializationError = void 0;
+        break;
+      case "model-import.preview":
+        result = await this.modelImport.preview();
+        break;
+      case "model-import.apply":
+        result = await this.modelImport.apply(params);
         break;
       case "session.list":
         result = { sessions: await this.listSessions(listParams(params)) };
@@ -1539,7 +2241,7 @@ var BridgeService = class {
   async listSessions(params) {
     const query = this.ctx.get("sessionQuery");
     const records = await query.listSessions();
-    let sessions = records.map((record3) => ({ ...record3.header })).filter((session) => !params.cwd || session.cwd === params.cwd);
+    let sessions = records.map((record4) => ({ ...record4.header })).filter((session) => !params.cwd || session.cwd === params.cwd);
     if (params.query) {
       await this.foldTitles(query, sessions);
       const needle = params.query.toLowerCase();
@@ -1882,8 +2584,8 @@ var BridgeService = class {
       this.commandAborts.get(id)?.abort();
       for (const pending of this.interactions.values())
         if (pending.request.sessionId === id) pending.finish();
-      const record3 = this.owned.get(id);
-      if (record3) await record3.handle.dispose();
+      const record4 = this.owned.get(id);
+      if (record4) await record4.handle.dispose();
       this.owned.delete(id);
       this.roots.delete(id);
       this.tracked.delete(id);
@@ -1928,7 +2630,7 @@ function validateAnswers(questions, answers) {
     throw new Error("Every question requires one answer");
   const seen = /* @__PURE__ */ new Set();
   for (const candidate of answers) {
-    const answer = record2(candidate);
+    const answer = record3(candidate);
     const question = questions.find((item) => item.id === answer.id);
     if (!question || typeof answer.id !== "string" || seen.has(answer.id) || !Array.isArray(answer.selected) || answer.selected.some(
       (label) => typeof label !== "string" || !question.options?.some((option) => option.label === label)
@@ -1986,12 +2688,12 @@ function discoveredChildRefs(events) {
   return [...byId.values()];
 }
 function toolResultText(event) {
-  const message = record2(event.data.message ?? event.data);
+  const message = record3(event.data.message ?? event.data);
   const content = message.content;
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content.map((block) => {
-    const item = record2(block);
+    const item = record3(block);
     return typeof item.text === "string" ? item.text : "";
   }).filter(Boolean).join("\\n");
 }
@@ -2008,7 +2710,7 @@ function validateContent(value) {
   if (!Array.isArray(value) || value.length === 0)
     throw new Error("content must be a nonempty array");
   const parts = value.map((raw) => {
-    const part = record2(raw);
+    const part = record3(raw);
     if (part.type === "text" && typeof part.text === "string")
       return { type: "text", text: part.text };
     if (part.type === "image") {
@@ -2022,11 +2724,11 @@ function validateContent(value) {
       };
     }
     if (part.type === "file") {
-      const path = nonempty(part.path, "file path");
-      if (!isAbsolute(path)) throw new Error("file path must be absolute");
+      const path2 = nonempty(part.path, "file path");
+      if (!isAbsolute(path2)) throw new Error("file path must be absolute");
       return {
         type: "file",
-        path,
+        path: path2,
         ...typeof part.name === "string" ? { name: part.name } : {}
       };
     }
@@ -2081,7 +2783,7 @@ function validateOpen(params) {
   if (params.preapprovedTools !== void 0) {
     if (!Array.isArray(params.preapprovedTools)) throw new Error("preapprovedTools must be an array");
     result.preapprovedTools = params.preapprovedTools.map((item) => {
-      const grant = record2(item);
+      const grant = record3(item);
       return { server: nonempty(grant.server, "MCP server"), tool: nonempty(grant.tool, "MCP tool") };
     });
   }
@@ -2089,7 +2791,7 @@ function validateOpen(params) {
 }
 function validateModel(value) {
   const model = selection(value);
-  const effort = record2(value).reasoningEffort;
+  const effort = record3(value).reasoningEffort;
   if (!model || effort !== void 0 && (typeof effort !== "string" || !effort))
     throw new Error("Invalid model selection");
   return model;
@@ -2115,6 +2817,8 @@ var METHODS = /* @__PURE__ */ new Set([
   "bridge.shutdown",
   "subagent.settings.read",
   "subagent.settings.save",
+  "model-import.preview",
+  "model-import.apply",
   "session.list",
   "session.read",
   "session.open",
@@ -2153,9 +2857,19 @@ async function apply(ctx, config = {}) {
   const bin = process.argv[1];
   let helpers;
   let mcpServers;
+  let parseEntryYaml;
   if (bin) {
-    const requireHost = createRequire(realpathSync(bin));
+    const requireHost = createRequire(realpathSync2(bin));
     const module = await import(pathToFileURL(requireHost.resolve("@deepseek-ai/dsh-agent")).href);
+    if (config.lightweight) {
+      try {
+        const include = await import(pathToFileURL(requireHost.resolve("@deepseek-ai/cordis-plugin-include")).href);
+        if (typeof include === "object" && include !== null && "parseEntryYaml" in include && typeof include.parseEntryYaml === "function") {
+          parseEntryYaml = include.parseEntryYaml;
+        }
+      } catch {
+      }
+    }
     if (config.mcpServers?.length) {
       const client = await import(pathToFileURL(requireHost.resolve("@deepseek-ai/dsh-mcp-client")).href);
       if (!ctx.isolate) throw new Error("DSH MCP servers require an isolated Cordis service");
@@ -2209,7 +2923,12 @@ async function apply(ctx, config = {}) {
     config.imagesDir ?? defaultImagesDir(),
     config.profile,
     helpers,
-    mcpServers
+    mcpServers,
+    {
+      parseEntryYaml,
+      lightweight: config.lightweight === true,
+      skipSubagentInitialization: config.skipSubagentInitialization === true
+    }
   );
   let detachInput;
   let disposed = false;

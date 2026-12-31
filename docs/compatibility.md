@@ -10,7 +10,7 @@
 
 ## Alpha 运行组合
 
-Linux Daemon 已验证 dsh `0.4.0-rc.1` 搭配 Paseo `0.16.0`、`0.21.2` 和 `0.22.4`，以及 dsh `0.4.0-rc.2` 搭配 Paseo `0.23.2`。用 npm 安装这两个 dsh 版本时，Node 须满足 `^24.22.3 || >=26.13.1`。测试使用隔离的 home 和本地脚本模型，覆盖 MCP 工具注入、Jobs 实时输出与停止、空闲回收与恢复、计划审批与中断。新版组合还验证任务清单回放和超过 30 秒的手动压缩。0.4 线的桌面及手机界面尚未实测；Desktop profile 的目录布局与合并步骤依据 DSH 0.4 文档和源码，尚未在真实 Desktop 安装上验证。执行方式见[开发与验证](plugin-guide.md)。
+Linux Daemon 已验证 dsh `0.4.0-rc.1` 搭配 Paseo `0.16.0`、`0.21.2` 和 `0.22.4`，以及 dsh `0.4.0-rc.2` 搭配 Paseo `0.23.2`。用 npm 安装这两个 dsh 版本时，Node 须满足 `^24.22.3 || >=26.13.1`。测试使用隔离的 home 和本地脚本模型，覆盖 MCP 工具注入、Jobs 实时输出与停止、空闲回收与恢复、计划审批与中断。Paseo `0.23.2` 组合还覆盖任务清单回放和超过 30 秒的手动压缩。真实 DSH Desktop 安装、Paseo 桌面端和手机端界面尚未经实测。执行方式见[开发与验证](plugin-guide.md)。
 
 ## 宿主契约
 
@@ -20,7 +20,7 @@ Linux Daemon 已验证 dsh `0.4.0-rc.1` 搭配 Paseo `0.16.0`、`0.21.2` 和 `0.
 
 插件握手使用自己的 `protocolVersion: 1`。DSH 的内部服务契约由当前验证版本确定；缺少所需服务或方法、无法加载 profile、会话被占用时，操作应报告错误。
 
-模型、provider 路由和 preset id 从实际 profile 查询，不把示例名称写死为所有用户通用的模型列表；Provider 页面只列出该 profile 模型目录实际返回的模型，未配置的默认模型不会出现在列表中，新会话也从该目录选默认模型。DSH 各 profile 的模型配置互相隔离，复用 DSH Desktop 或其它 profile 的第三方模型需要按[运行配置](plugin-guide.md#复用其它-profile-的第三方模型)合并配置或指定 profile。复用 DSH 的共享凭证存储与当前 profile 的配置；环境变量由宿主传入，不复制进插件源码。
+模型、provider 路由和 preset ID 来自生效 profile。Provider 页面与新会话的默认模型都使用该 profile 的模型目录。设置页导入仅支持同一 DSH home 下的 Desktop profile，并要求 DSH 提供解析器和原生编辑接口。复用其他 profile 的方式见[导入与手工合并步骤](plugin-guide.md#复用其它-profile-的第三方模型)。
 
 DSH 的界面扩展不会自动变成 Paseo 界面，具体范围见 [客户端呈现](client-architecture.md)。
 

@@ -6,9 +6,9 @@
 
 运行链路为 Paseo Daemon → 插件服务端 → DSH 子进程 → 默认的 `paseo-dsh-direct` profile。插件不修改 Paseo 或 DSH 核心。
 
-默认 profile 是 `paseo-dsh-direct`，由 DSH 官方 `web` 模板生成：bundle 为 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`，后者自带 `standard`、`ptc`、`minimal`、`cordis` 四个 agent preset。启动前 `server/bridge-client.ts` 检查 `$DSH_HOME/profiles/<profile>`（`$DSH_HOME` 为空或未设置时是 `~/.dsh`，解析方式与 DSH 相同）；只有目录里存在 `package.json` 才算已有 profile。未显式指定 profile 时，`server/default-profile.ts` 决定生效默认值：`profiles/paseo-dsh-direct` 已存在就用它；否则若早先版本创建的 `profiles/paseo` 仍是 web 模板组成（`package.json` 的 `dsh.profile.bundles` 含上述两个 bundle，且不含插件已知的 `dsh-paseo-bridge`、`@deepseek-ai/dsh-paseo` 两个其他适配器 bridge bundle），继续用 `paseo`，升级用户无需迁移；manifest 不可读或组成属于已知其他适配器时不沿用，并向 stderr 写一行说明。两者都没有时用 `paseo-dsh-direct`，并在目标目录缺失或为空时执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它（60 秒超时，输出丢弃）。这条命令会替换目标目录，所以目录非空但没有 `package.json` 时报错保留，不自动执行。`PASEO_DSH_DIRECT_PROFILE`（旧名 `PASEO_DSH_PROFILE` 仍生效）或设置页指定的 profile 缺失时直接报错并给出创建命令，不自动创建。模型路由、默认模型和权限预设属于用户层 `cordis.patch.yml`，插件不改这些字段。各 profile 的模型配置互相隔离；DSH Desktop 保留的 `desktop` profile 不能由插件启动，插件在启动前直接报错并提示把需要的模型配置合并进插件 profile，或改用其它 web 模板 profile。
+默认 profile 是 `paseo-dsh-direct`，由 DSH 官方 `web` 模板生成：bundle 为 `@deepseek-ai/dsh-base` 与 `@deepseek-ai/dsh-web-app`，后者自带 `standard`、`ptc`、`minimal`、`cordis` 四个 agent preset。启动前 `server/bridge-client.ts` 检查 `$DSH_HOME/profiles/<profile>`（`$DSH_HOME` 为空或未设置时是 `~/.dsh`，解析方式与 DSH 相同）；只有目录里存在 `package.json` 才算已有 profile。未显式指定 profile 时，`server/default-profile.ts` 决定生效默认值：`profiles/paseo-dsh-direct` 已存在就用它；否则若早先版本创建的 `profiles/paseo` 仍是 web 模板组成（`package.json` 的 `dsh.profile.bundles` 含上述两个 bundle，且不含插件已知的 `dsh-paseo-bridge`、`@deepseek-ai/dsh-paseo` 两个其他适配器 bridge bundle），继续用 `paseo`，升级用户无需迁移；manifest 不可读或组成属于已知其他适配器时不沿用，并向 stderr 写一行说明。两者都没有时用 `paseo-dsh-direct`，并在目标目录缺失或为空时执行一次 `dsh --profile paseo-dsh-direct --from-default-profile web --dump-config` 创建它（60 秒超时，输出丢弃）。这条命令会替换目标目录，所以目录非空但没有 `package.json` 时报错保留，不自动执行。`PASEO_DSH_DIRECT_PROFILE`（旧名 `PASEO_DSH_PROFILE` 仍生效）或设置页指定的 profile 缺失时直接报错并给出创建命令，不自动创建。模型路由、默认模型和权限预设属于用户层 `cordis.patch.yml`；插件默认不改这些字段，只通过子代理选模和用户确认的「从 DSH Desktop 导入」写入当前 profile。各 profile 的模型配置互相隔离；DSH Desktop 保留的 `desktop` profile 不能由插件启动，插件在启动前直接报错并提示从设置页导入、手工合并模型配置，或改用其它 web 模板 profile。
 
-DSH 桥接以 Cordis 插件形式运行在 DSH 内部。启动时生成临时 patch，先禁用 web 模板里服务浏览器界面的五行，再加载桥接；桥接从同一临时 patch 接收 `session.open.config.mcpServers`，通过 DSH 的 `McpClientHost` 挂载，并保留每个服务器的注册句柄；不持久化的会话把 `session-persistence-jsonl` 的 `root` 覆盖到该进程的临时目录，关闭桥接时随目录删除。子代理选模设置通过下述 DSH 原生设置服务持久化，其余用户配置保持原样。
+DSH 桥接以 Cordis 插件形式运行在 DSH 内部。启动时生成临时 patch，先禁用 web 模板里服务浏览器界面的五行，再加载桥接；桥接从同一临时 patch 接收 `session.open.config.mcpServers`，通过 DSH 的 `McpClientHost` 挂载，并保留每个服务器的注册句柄；不持久化的会话把 `session-persistence-jsonl` 的 `root` 覆盖到该进程的临时目录，关闭桥接时随目录删除。子代理选模设置与用户确认的 Desktop 模型导入通过下述 DSH 原生设置服务持久化，其余用户配置保持原样；导入只读取 Desktop profile，不改动它。
 
 | 禁用的行 | 原本作用 | 为什么一并禁用 |
 |---|---|---|
@@ -49,7 +49,7 @@ profile 的顺序是非空的 `PASEO_DSH_DIRECT_PROFILE`（未设置时用旧名
 
 `server/dsh-config.ts` 的 `parseStartupTimeoutSeconds` 解析设置页字段 `startupTimeoutSeconds`，接受 1–600 整数秒，留空或纯空白使用共享常量 `DEFAULT_STARTUP_TIMEOUT_SECONDS` 的 15 秒默认；没有对应环境变量。非法文本只忽略这一项，其余字段照常生效，stderr 只记录固定错误原因，不回显输入。600 秒是策略上限。
 
-`index.server.ts` 的 Provider `createBridge` 和子代理设置 `open` 两处起桥入口都重新读取设置并传给 `launchDshBridge`。因此设置作用于所有新桥接：会话创建/恢复、目录/历史发现、子代理设置读写。已运行的桥接不变；启动超时不参与目录缓存键。
+`index.server.ts` 的 Provider `createBridge`、子代理设置 `open` 和模型导入 `open` 三处起桥入口都重新读取设置并传给 `launchDshBridge`。因此设置作用于所有新桥接：会话创建/恢复、目录/历史发现、子代理设置读写与模型导入预览/写入。模型导入使用轻量初始化：跳过 `subagentSettings.initialize()` 与完整目录构建。已运行的桥接不变；启动超时不参与目录缓存键。
 
 | 阶段 | 时限 | 与设置的关系 |
 |---|---|---|
@@ -88,6 +88,16 @@ Paseo 在调用插件之前就按 `PATH` 解析注册的 `command`，找不到�
 
 每次写入同时保存开关和精确的 provider/model 列表。跨桥接的 token 是配置内容与源文件身份的 hash；保存先比较 token，再用当前桥接的 DSH revision 写入，由 DSH 文件锁内的重读与 revision 检查处理并发修改。DSH 在每次委派时读取生效的设置。设置通过 profile 传播到各会话进程，保存成功和其他进程读到新值之间可能有延迟。
 
+### 从 DSH Desktop 导入模型
+
+`shared/model-import.ts` 定义预览、写入和刷新三个设置页 RPC。预览和写入复用 Paseo 已解析的启动设置。插件还未观察到该设置时，预览先尝试查询 Provider 可用性，仍未取得则提示打开 Paseo 的模型列表再试。预览版本绑定到生效的启动设置。预览和写入使用轻量桥接，跳过 profile 创建、子代理选模初始化和目录构建。
+
+写入成功和显式刷新都会更新模型目录代次。目录缓存键包含代次，复用的 Provider 连接在下次查询时只重开短期目录桥，活动会话桥接继续运行。客户端在写入后另调 `model-import.refresh`，复用 `refreshLaunch(paseo)` 刷新 Paseo 模型目录。刷新和桥接关闭异常分别处理，写入成功仍按成功报告。
+
+`server/dsh/model-import.ts` 通过实际 DSH 安装的 `parseEntryYaml` 只读解析同一 DSH home 下的 Desktop patch，提取 `llm-pi-ai.providers` 和 `@deepseek-ai/dsh-llm-pi-ai/provider` 插入行。动态表达式不会执行。含动态表达式、字面密钥、请求头或 URL 用户信息、查询、片段的源条目不可导入。凭证服务只用于查询可用状态，RPC 不返回凭证值或掩码。源与目标指向同一文件时拒绝导入。共享 home patch 覆盖 `llm-pi-ai`、目标的 `llm-pi-ai` 使用动态表达式或自定义插入行时，拒绝整体导入。目标或 home patch 的单独 provider 行只阻止对应路由。缺少解析器或可写配置时，预览显示不可用。
+
+合并底稿使用 `configEditor.configuration()` 返回的原始配置。供应商级字段或模型目录类型有冲突时保留原条目，防止改变已有模型的端点等配置。匹配的显式列表按模型 ID 合并，覆盖冲突模型需明确确认。重复导入无变化时跳过写入。`configEditor.edit` 加锁后调用验证回调，重读 Desktop 源文件、目标 profile 和 home patch，按预览版本拒绝已更改的配置。DSH 完成校验、原子替换、失败回滚与热加载。错误通过固定分类返回，原始 YAML 与 DSH 错误留在边界内。替换 `llm-pi-ai` 的 `config` 节点可能丢失块内注释。 [导入步骤](plugin-guide.md#复用其它-profile-的第三方模型)
+
 ### 漂移防护
 
 DSH 内部契约随版本变化。桥接启动有两道检查，任一失败都使连接失败并写明原因：
@@ -112,6 +122,8 @@ stdio 使用只按 LF 分帧的 JSON-RPC 2.0（行尾 CR 剥离，U+2028/U+2029 
 | `bridge.initialize` | 确认桥接版本与能力（含 profile 是否支持 `teamMode`），初始化未配置的子代理模型列表，读取模型和 preset 目录 |
 | `subagent.settings.read` | 读取原生子代理设置、模型目录及加载失败的提供方 |
 | `subagent.settings.save` | 校验草稿版本并原子保存子代理开关和模型列表 |
+| `model-import.preview` | 只读预览 Desktop profile 的供应商/模型、冲突与凭证状态（轻量桥接，不写配置） |
+| `model-import.apply` | 校验预览版本并通过 DSH 原生设置一次合并选中的 `llm-pi-ai` 供应商/模型 |
 | `session.list` | 查询原生持久会话摘要，支持 `cwd` 过滤、`query` 标题/ID 匹配与 `limit` 截断；标题折叠只作用于返回的行并按桥接进程缓存 |
 | `session.read` | 只读读取原生历史 |
 | `session.open` | 创建会话或通过 DSH 官方恢复接口接管会话；新会话可带 `teamMode`，恢复会话沿用原生持久选择 |

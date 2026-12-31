@@ -96,7 +96,8 @@ type DetectVersion = (
 ) => Promise<string>;
 
 interface DshProviderOptions {
-  createBridge(launch?: SessionLaunch): Promise<DshBridge>;
+  createBridge(launch?: SessionLaunch, discovery?: boolean): Promise<DshBridge>;
+  catalogRevision?: () => number;
   /** Share the daemon-resolved launch with settings RPCs targeting the same provider. */
   observeLaunch?(launch: SessionLaunch["providerLaunch"]): void;
   /**
@@ -237,7 +238,7 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
       const profileEnv = bridgeEnv(request.launch ? { providerLaunch: request.launch } : {});
       // The same default profile name in two DSH homes holds different catalogs.
       return JSON.stringify([
-        "dsh-pi", scope, launch, configured.profile ?? DEFAULT_PROFILE, resolveDshHome(profileEnv),
+        "dsh-pi", scope, launch, configured.profile ?? DEFAULT_PROFILE, resolveDshHome(profileEnv), options.catalogRevision?.() ?? 0,
       ]);
     },
     command: [options.command ?? "dsh"],
@@ -255,9 +256,11 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
       if (!request.versions.includes(1)) throw new Error("Provider protocol version 1 is required");
       const providerLaunch = request.launch;
       options.observeLaunch?.(providerLaunch);
-      const createBridge = (launch?: SessionLaunch) =>
-        options.createBridge(providerLaunch ? { ...launch, providerLaunch } : launch);
-      const bridge = await createBridge();
+      const resolveLaunch = (launch?: SessionLaunch) => providerLaunch ? { ...launch, providerLaunch } : launch;
+      const createBridge = (launch?: SessionLaunch) => options.createBridge(resolveLaunch(launch));
+      const openDiscovery = () => options.createBridge(resolveLaunch(), true);
+      const initialRevision = options.catalogRevision?.() ?? 0;
+      const bridge = await openDiscovery();
       const supported = CAPABILITIES.filter(
         (capability) =>
           capability !== "permission" ||
@@ -275,6 +278,7 @@ export function createDshProvider(options: DshProviderOptions): ProviderRegistra
         readConfigured
           ? () => readConfigured(providerLaunch ? { providerLaunch } : undefined)
           : undefined,
+        options.catalogRevision ? { read: options.catalogRevision, initial: initialRevision, open: openDiscovery } : undefined,
       );
     },
   };
@@ -326,10 +330,11 @@ function createConnection(
   streamCoalesce: StreamCoalesceConfig = {},
   jobsObserver?: SessionJobsObserver,
   configured?: () => Promise<DshConfigured> | DshConfigured,
+  catalogRevision?: { read(): number; initial: number; open(): Promise<DshBridge> },
 ): ProviderConnection {
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, SessionState>();
-  const pendingOpens = new Set<Promise<void>>();
+  const pendingStarts = new Set<Promise<void>>();
   /** Every bridge this connection created, whether or not it reached `sessions`. */
   const trackedBridges = new Set<DshBridge>();
   const bridgeClosures = new WeakMap<DshBridge, Promise<void>>();
@@ -349,6 +354,27 @@ function createConnection(
       bridgeClosures.set(bridge, closing);
     }
     return closing;
+  };
+  let catalogSnapshot = {
+    revision: catalogRevision?.initial ?? 0,
+    result: Promise.resolve(discoveryBridge.initialized.catalog),
+  };
+  const readCatalog = (): Promise<BridgeCatalog> => {
+    if (!catalogRevision) return catalogSnapshot.result;
+    const revision = catalogRevision.read();
+    if (catalogSnapshot.revision === revision) return catalogSnapshot.result;
+    const result = catalogRevision.open().then(async (bridge) => {
+      try {
+        return bridge.initialized.catalog;
+      } finally {
+        await closeBridge(bridge);
+      }
+    }).catch((error) => {
+      if (catalogSnapshot.result === result) catalogSnapshot.revision = -1;
+      throw error;
+    });
+    catalogSnapshot = { revision, result };
+    return result;
   };
   const emit = (event: ProviderEvent) => {
     if (closed) return;
@@ -371,16 +397,16 @@ function createConnection(
       const pending = Promise.resolve().then(async () => {
         if (closed) return;
         await dispatch(input, {
-          discoveryBridge, createBridge, sessions, emit, capabilities, detectVersion, launchEnv,
+          discoveryBridge, readCatalog, createBridge, sessions, emit, capabilities, detectVersion, launchEnv,
           trackedBridges, closeBridge,
           isClosed: () => closed, streamCoalesce, jobsObserver, configured,
         });
       }).catch((error) => failInput(input, error, emit)).finally(() => {
         if (operationSession) operationSession.pendingOperations -= 1;
       });
-      if (input.type === "session.open") {
-        pendingOpens.add(pending);
-        void pending.then(() => pendingOpens.delete(pending));
+      if (input.type === "session.open" || input.type === "catalog") {
+        pendingStarts.add(pending);
+        void pending.then(() => pendingStarts.delete(pending));
       }
     },
     onEvent(listener) {
@@ -403,7 +429,7 @@ function createConnection(
       closePromise = (async () => {
         await Promise.allSettled([
           ...Array.from(bridges, closeBridge),
-          ...pendingOpens,
+          ...pendingStarts,
         ]);
         if (cleanupErrors.length > 0) throw new AggregateError(cleanupErrors, "Could not close DSH bridges");
       })();
@@ -760,6 +786,7 @@ function failSession(
 
 interface DispatchState {
   discoveryBridge: DshBridge;
+  readCatalog(): Promise<BridgeCatalog>;
   createBridge: (launch?: SessionLaunch) => Promise<DshBridge>;
   sessions: Map<string, SessionState>;
   emit(event: ProviderEvent): void;
@@ -781,7 +808,7 @@ async function dispatch(input: ProviderInput, state: DispatchState): Promise<voi
       state.emit({
         type: "catalog",
         requestId: input.requestId,
-        catalog: catalog(state.discoveryBridge.initialized.catalog),
+        catalog: catalog(await state.readCatalog()),
       });
       return;
     case "sessions":
